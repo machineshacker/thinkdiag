@@ -2,6 +2,7 @@
 """
 ThinkCAN - CAN bus trace decoder for Think City EV
 
+
 Reads PCAN-View .trc trace files and decodes CAN messages
 using the ThinkCAN.dbc database.
 
@@ -23,6 +24,8 @@ import sys
 import time
 
 import cantools
+
+
 
 
 # ANSI color codes
