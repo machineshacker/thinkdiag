@@ -1,11 +1,16 @@
 """CAN bus trace parsing and decoding for Think City EV."""
 
+import glob
 import re
-from importlib import resources
 from pathlib import Path
 from typing import NamedTuple
 
 import cantools
+
+# CANable device constants
+CANABLE_USB_VID_PID = "1a86:7523"
+CANABLE_SERIAL_BAUDRATE = 115200
+CAN_BITRATE = 500_000
 
 
 class TrcMessage(NamedTuple):
@@ -109,3 +114,59 @@ def parse_filter_ids(filter_str: str) -> set[int]:
     for id_str in filter_str.split(","):
         ids.add(int(id_str.strip(), 0))
     return ids
+
+
+# --- USB/CAN interface detection ---
+
+
+def _read_sysfs(path: str) -> str | None:
+    """Read a sysfs attribute, returning None on failure."""
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def find_canable_devices() -> list[dict[str, str]]:
+    """Detect CANable (CH340) devices on USB serial ports.
+
+    Returns a list of dicts with keys: port, vid, pid, manufacturer, product.
+    """
+    devices = []
+    for tty_path in sorted(glob.glob("/sys/class/tty/ttyUSB*")):
+        device_link = Path(tty_path) / "device" / ".." / ".."
+        try:
+            usb_dir = device_link.resolve()
+        except OSError:
+            continue
+
+        vid = _read_sysfs(str(usb_dir / "idVendor"))
+        pid = _read_sysfs(str(usb_dir / "idProduct"))
+        if vid is None or pid is None:
+            continue
+
+        if f"{vid}:{pid}" != CANABLE_USB_VID_PID:
+            continue
+
+        port_name = Path(tty_path).name
+        devices.append({
+            "port": f"/dev/{port_name}",
+            "vid": vid,
+            "pid": pid,
+            "manufacturer": _read_sysfs(str(usb_dir / "manufacturer")) or "Unknown",
+            "product": _read_sysfs(str(usb_dir / "product")) or "Unknown",
+        })
+
+    return devices
+
+
+def create_can_bus(port: str = "/dev/ttyUSB0") -> "can.BusABC":
+    """Create a python-can Bus connected to a CANable via SLCAN."""
+    import can
+
+    return can.Bus(
+        interface="slcan",
+        channel=port,
+        bitrate=CAN_BITRATE,
+        ttyBaudrate=CANABLE_SERIAL_BAUDRATE,
+    )

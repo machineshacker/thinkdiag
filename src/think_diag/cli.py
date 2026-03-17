@@ -10,7 +10,9 @@ from rich.table import Table
 from rich.text import Text
 
 from think_diag.can import (
+    create_can_bus,
     decode_message,
+    find_canable_devices,
     load_dbc,
     parse_filter_ids,
     parse_trc_file,
@@ -46,8 +48,119 @@ def status():
 
 @app.command()
 def scan():
-    """Scan for connected diagnostic interfaces."""
-    console.print("[yellow]Scanning for interfaces...[/]")
+    """Scan for connected CANable diagnostic interfaces."""
+    console.print("[yellow]Scanning for CANable devices...[/]\n")
+    devices = find_canable_devices()
+
+    if not devices:
+        console.print("[red]  No CANable devices found.[/]")
+        console.print("[dim]  Check that the device is plugged in and /dev/ttyUSB* is accessible.[/]")
+        raise typer.Exit(1)
+
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Port")
+    table.add_column("VID:PID")
+    table.add_column("Manufacturer")
+    table.add_column("Product")
+
+    for dev in devices:
+        table.add_row(
+            Text(dev["port"], style="bold green"),
+            f"{dev['vid']}:{dev['pid']}",
+            dev["manufacturer"],
+            dev["product"],
+        )
+
+    console.print(table)
+    console.print(f"\n[green]  Found {len(devices)} device(s)[/]")
+
+
+@app.command()
+def monitor(
+    port: Annotated[
+        Optional[str],
+        typer.Option(help="Serial port (default: auto-detect)"),
+    ] = None,
+    dbc: DbcOption = None,
+    filter: FilterOption = None,
+    filter_name: FilterNameOption = None,
+    raw: Annotated[bool, typer.Option("--raw", help="Show unknown/undecodable messages")] = False,
+):
+    """Monitor live CAN bus traffic from a CANable device."""
+    # Auto-detect port if not specified
+    if port is None:
+        devices = find_canable_devices()
+        if not devices:
+            console.print("[red]  No CANable devices found. Use --port to specify manually.[/]")
+            raise typer.Exit(1)
+        port = devices[0]["port"]
+        console.print(f"[dim]  Auto-detected device on {port}[/]")
+
+    db = load_dbc(dbc)
+    console.print(f"[dim]  Loaded {len(db.messages)} messages from DBC[/]")
+
+    filter_ids = parse_filter_ids(filter) if filter else None
+
+    console.print(f"\n[bold green]  LIVE MONITOR[/] - {port} @ 500 kbit/s")
+    console.print("  Press Ctrl+C to stop\n")
+
+    bus = create_can_bus(port)
+    decoded_count = 0
+    msg_num = 0
+
+    try:
+        for frame in bus:
+            msg_num += 1
+
+            if filter_ids and frame.arbitration_id not in filter_ids:
+                continue
+            if filter_name:
+                try:
+                    db_msg = db.get_message_by_frame_id(frame.arbitration_id)
+                    if filter_name.lower() not in db_msg.name.lower():
+                        continue
+                except KeyError:
+                    continue
+
+            result = decode_message(db, frame.arbitration_id, frame.data)
+            if result is None:
+                if raw:
+                    hex_data = " ".join(f"{b:02X}" for b in frame.data)
+                    console.print(
+                        f"[dim]{msg_num:>6}  "
+                        f"0x{frame.arbitration_id:03X} ({frame.arbitration_id:>4})  "
+                        f"[{hex_data}]  UNKNOWN[/]"
+                    )
+                continue
+
+            name, decoded = result
+            hex_data = " ".join(f"{b:02X}" for b in frame.data)
+            console.print(
+                f"[bold green]{msg_num:>6}[/]  "
+                f"[bold yellow]{name}[/] "
+                f"[dim](0x{frame.arbitration_id:03X})[/]  "
+                f"[dim]\\[{hex_data}][/]"
+            )
+            for sig_name, sig_value in sorted(decoded.items()):
+                sig_def = db.get_message_by_frame_id(frame.arbitration_id).get_signal_by_name(
+                    sig_name
+                )
+                unit = sig_def.unit if sig_def else ""
+                val_str = _format_value(sig_value)
+                unit_str = f" {unit}" if unit else ""
+                console.print(f"  [cyan]{sig_name}[/]: [white]{val_str}{unit_str}[/]")
+
+            decoded_count += 1
+            console.print()
+
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bus.shutdown()
+        console.print(
+            f"\n[bold]  Stopped. {decoded_count} messages decoded "
+            f"({msg_num} total frames).[/]"
+        )
 
 
 @app.command()
