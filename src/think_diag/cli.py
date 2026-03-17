@@ -13,15 +13,71 @@ from think_diag.can import (
     create_can_bus,
     decode_message,
     find_canable_devices,
+    find_fault_signals,
+    is_signal_faulted,
     load_dbc,
     parse_filter_ids,
     parse_trc_file,
     parse_trc_line,
 )
 
+THINK_LOGO = r"""
+                                  .&&&;
+      :$&&&&&&&&&&&:&&&&;  $&&&& &&&&&  :&&&&&  &&&&:&&&&&  $&&&&&
+     $$$$&&&&&$$$$+&&&&&   &&&&&;&&&&+$&&&&&&&:.&&&&;&&&&$&&&&&:
+         &&&&&    ;&&&&&&&&&&&& &&&&& &&&&+&&&$&&&&:&&&&&&&&&$
+        $&&&&     &&&&&   &&&&Xx&&&& &&&&::&&&&&&&&.&&&&x:&&&&&
+        &&&&&    $&&&&.  &&&   &&$   &&&&  &&&&&&& &&&&&   &&&&&.
+                               &&&&
+                              $&&$&
+"""
+
+THINK_CAR = r"""
+                                      .:x&&&$$$XXx++;: .:;:::;;;;;+++;;+x$$$&&&&&&&&&&&$X;.
+                                   .;x$&&$;:;;::: .:;+:.:;++x++xxx;:;+++++::;+++;::+xXX$&&X+:
+                                 :++$&&X:;+::..:.::;+x:+xx+;:...::.:. ..:::..:: :::;;.::+&$Xx;.
+                              :;+$XXX:..: ::::.:::.;+.xx.:.. :::. .::::::.::..::.;:..:::;+X;+X+:
+                            :+$&&X;;;.:.:....:.;;;+;+Xx::;::.::: ...... ..::..::.:::...:::X+:;x+:
+                         .:+X$X+;:;::::.::: . .++;:XX;:;:+:..:..  ....:....::.::..::;;;:..+X; ;x+.
+                       .;Xx+X+..:.:.::;;:::.::+;:XX+;:::;;..  .. ..  ... .....::....:..;;;:X; .;x;
+                  .:+XX+++;;;::.:.. .::::::;x+:;XX;:: :.:. .  .... ..  ....:;::: ... .:;:;:x;. .+x;
+             .;+;:x&&x++x::;:. ..:.: ..:.:++.;X+;: :;xX$$$Xx:...  .:.......:.:::+xxXXX+;:+++;   :+x
+          .:;+X+++$&X++:;;;;;;;::;+;+;::xX+;x+;..:.X&$$$$&$&X:::;;:;+xxxxxx+;+xXXXXXXXXXxxx+:.....;
+        .;+xXX;::;+$x;;.;;+;;;;+;:::;:;X;;XX;...::;Xx;:;;+X++XXXXXxXXxxxxxx++xx+;:.     ..       .
+      .:;++xx+:++::x$$X;;;++XXXX:xx+;;;;$&X::::;++;;X$X+;++;:+++++++:...    ..:::...   .....      .
+     .:;;::++: :;; .::::+x+;+X$X;X+++;:+;;++++;++;:.;;;::;xx;..     ...  ..:::.....     .         :
+    .;;:...;+;;+;;.:::::;;;::;;;;;+;:::;+++;;:::;;:;+xx;..         .....  .: .....  ...  ......  .+
+   :;;:.. .::;;:.:::..  ....:::::::...:.:.   . ::;++x+:  ....       ...    .:.     ...::..  ;;;  :+
+ .:;;:.. .::::::::::         ...... :... .. .. ....:                            ... .:::.:+xX+Xx+;+
+ ;;;:.. .::::.  ::::      .     .. .....:..  . . ...                           .:. :::.+xXXx+;+xXX+
+ ;;:..... .. ...:::       .:.   ... ..  . .. . ... .                           ...::.;X$x;: .   ;$$
+ ;;.:.:......::::.        . :::.::..... ....   . . .                           ..:..;$x:::;;++: +&$
+ :::.::...:;;;;:.  ..   ...:::.:;;:. ..  ..    .  .                            . . ;Xx:;+;;+XXx;&&;
+ ..:.:::::::::.     .....    :;;XX$XXXx;..   .                         ..  .     .:xX.;+;;;:::Xx&+
+ ..::.::::..  .   ...    :+XXXXx;;+XXXXXXX+: ...                .... .......  ..  ;X:::+:::.:.+X&.
+ : .::::::...:;:...   ;+XXXXx+::;;+;;:.;xXXx: . .          ... ... .......::;+xx;;X+. :x;:..:::&+
+ ::..::;:::::;:;.  .:+XXx;:::;:::::::::::.;xx:. .    ....  . .     :.;+xxxxXXxxxX$+:. :+;:.;;;$x.
+ :;:::.::;;;:;+;:.;+XX+.:::::;;;:;.:+x;:::.:x+.:::.  ..... . :;+xxxxXXxXXXXX;.  ;&&&x::+X+:+$&+.
+ + :::::.......:.:XX+:++;.;xX$xX;;x;:;;;:.: +x.:::.. ..:;+xxxxXxxxxXx;.          ;X&&&&&$X$&$;
+ x:. ........::..+X:.;+:;+:;:x;$xX++x;++;.:.xx .:+++xxxXxxxxXx;:                   :X&&&&&X:
+ ++:  . .. ......x$.:;::xXx:;;;;X+:x+$;$+.:X&$xxXXxxxxx+:
+ :x+:.... ...  .;+&;:;.+X+X$X;::;::;;+.$x.X&&$XXx;
+  :+++:.:::.. ..+;&x.:;XX+X+.+:::;:::++xx;&&:
+   :++X++;+;.::.x+&&:..XX+:+;&X;.:::;.+x:&&;
+     .;+XxxXx++xX:x&x  XX:x;xX;x;;:;;x;+&&+
+           ;+xX+: :&&$;;XXX$$:;;.:;X+:$&$;
+                   ;$&&$:+XX;;;+++x$&&&x:
+"""
+
+_HELP_TEXT = (
+    "Diagnostic tool for the Ford Think electric vehicle.\n\n"
+    "\b\n" + THINK_LOGO + "\n"
+    #"\b\n" + THINK_CAR
+)
+
 app = typer.Typer(
     name="think-diag",
-    help="Diagnostic tool for the Ford Think electric vehicle.",
+    help=_HELP_TEXT,
     no_args_is_help=True,
 )
 console = Console()
@@ -393,8 +449,149 @@ def live(
         console.print(f"\n[bold]  Stopped. {decoded_count} messages decoded.[/]")
 
 
+@app.command()
+def faults(
+    trc_file: Annotated[
+        Optional[Path],
+        typer.Argument(help="Path to .trc trace file (omit for live monitoring)"),
+    ] = None,
+    port: Annotated[
+        Optional[str],
+        typer.Option(help="Serial port for live monitoring (default: auto-detect)"),
+    ] = None,
+    dbc: DbcOption = None,
+    history: Annotated[
+        bool, typer.Option("--history", help="Include latched and historic faults")
+    ] = False,
+):
+    """Monitor CAN bus for hard faults and present active errors."""
+    db = load_dbc(dbc)
+    console.print(f"[dim]  Loaded {len(db.messages)} messages from DBC[/]")
+
+    fault_map = find_fault_signals(db)
+    if not history:
+        # Filter out historic/latched fault signals, keep only active/present
+        for fid in list(fault_map):
+            try:
+                msg_name = db.get_message_by_frame_id(fid).name
+            except KeyError:
+                continue
+            if "Stored" in msg_name or "Faults_2" in msg_name or "Faults_3" in msg_name:
+                del fault_map[fid]
+                continue
+            fault_map[fid] = [
+                s for s in fault_map[fid]
+                if not s.startswith(("History_Flt_", "Latched_Flt_", "VCUStored"))
+            ]
+            if not fault_map[fid]:
+                del fault_map[fid]
+
+    fault_ids = set(fault_map.keys())
+    console.print(
+        f"[dim]  Watching {sum(len(v) for v in fault_map.values())} "
+        f"fault signals across {len(fault_map)} messages[/]"
+    )
+
+    # Track detected faults: (message_name, signal_name) -> value
+    active_faults: dict[tuple[str, str], object] = {}
+
+    def _process_frame(can_id: int, data: bytes) -> None:
+        if can_id not in fault_ids:
+            return
+        result = decode_message(db, can_id, data)
+        if result is None:
+            return
+        msg_name, decoded = result
+        watch_signals = fault_map[can_id]
+        for sig_name in watch_signals:
+            if sig_name not in decoded:
+                continue
+            value = decoded[sig_name]
+            key = (msg_name, sig_name)
+            if is_signal_faulted(sig_name, value):
+                if key not in active_faults:
+                    val_str = _format_value(value)
+                    console.print(
+                        f"  [bold red]FAULT[/]  "
+                        f"[bold yellow]{msg_name}[/] [dim](0x{can_id:03X})[/]  "
+                        f"[cyan]{sig_name}[/]: [red]{val_str}[/]"
+                    )
+                active_faults[key] = value
+            else:
+                if key in active_faults:
+                    console.print(
+                        f"  [green]CLEAR[/]  "
+                        f"[bold yellow]{msg_name}[/] [dim](0x{can_id:03X})[/]  "
+                        f"[cyan]{sig_name}[/]: [green]OK[/]"
+                    )
+                    del active_faults[key]
+
+    def _print_summary() -> None:
+        if not active_faults:
+            console.print("\n[bold green]  No active faults detected.[/]")
+            return
+
+        console.print()
+        table = Table(
+            title="Active Faults",
+            show_header=True,
+            header_style="bold red",
+            padding=(0, 1),
+        )
+        table.add_column("Source", style="yellow")
+        table.add_column("Signal", style="cyan")
+        table.add_column("Value", style="red")
+
+        for (msg_name, sig_name), value in sorted(active_faults.items()):
+            table.add_row(msg_name, sig_name, _format_value(value))
+
+        console.print(table)
+        console.print(
+            f"\n[bold red]  {len(active_faults)} active fault(s) detected.[/]"
+        )
+
+    if trc_file is not None:
+        # Trace file mode
+        console.rule(f"[bold cyan]Fault Scan: {trc_file.name}[/]")
+        messages = parse_trc_file(trc_file)
+
+        for msg in messages:
+            _process_frame(msg.can_id, msg.data)
+
+        _print_summary()
+    else:
+        # Live monitoring mode
+        if port is None:
+            devices = find_canable_devices()
+            if not devices:
+                console.print(
+                    "[red]  No CANable devices found. Use --port to specify manually.[/]"
+                )
+                raise typer.Exit(1)
+            port = devices[0]["port"]
+            console.print(f"[dim]  Auto-detected device on {port}[/]")
+
+        console.print(f"\n[bold red]  FAULT MONITOR[/] - {port} @ 500 kbit/s")
+        console.print("  Press Ctrl+C to stop\n")
+
+        bus = create_can_bus(port)
+        try:
+            for frame in bus:
+                _process_frame(frame.arbitration_id, frame.data)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            bus.shutdown()
+            _print_summary()
+
+
 @app.command("list-messages")
-def list_messages(dbc: DbcOption = None):
+def list_messages(
+    dbc: DbcOption = None,
+    hide_reserved: Annotated[
+        bool, typer.Option("--hide-reserved", help="Hide messages with 'Reserved' in the name")
+    ] = False,
+):
     """List all messages defined in the DBC database."""
     db = load_dbc(dbc)
 
@@ -405,7 +602,10 @@ def list_messages(dbc: DbcOption = None):
     table.add_column("DLC", justify="right")
     table.add_column("Signals", justify="right")
 
+    shown = 0
     for msg in sorted(db.messages, key=lambda m: m.frame_id):
+        if hide_reserved and "reserved" in msg.name.lower():
+            continue
         sig_count = len(msg.signals)
         style = "green" if sig_count > 0 else "dim"
         table.add_row(
@@ -415,9 +615,12 @@ def list_messages(dbc: DbcOption = None):
             str(msg.length),
             str(sig_count),
         )
+        shown += 1
 
     console.print(table)
-    console.print(f"\n  {len(db.messages)} messages total")
+    hidden = len(db.messages) - shown
+    hidden_note = f" ({hidden} reserved hidden)" if hidden else ""
+    console.print(f"\n  {shown} messages shown{hidden_note}")
 
 
 @app.command("list-signals")

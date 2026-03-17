@@ -108,6 +108,65 @@ def decode_message(
     return (msg.name, decoded)
 
 
+def find_fault_signals(
+    db: cantools.database.Database,
+) -> dict[int, list[str]]:
+    """Identify all fault/error signals in the DBC, grouped by frame ID.
+
+    Returns a dict mapping frame_id -> list of signal names that represent
+    fault conditions. Focuses on signals whose names contain known fault
+    keywords, within messages that carry error/fault/diagnostic data.
+    """
+    _FAULT_MSG_PATTERNS = re.compile(
+        r"(Present_SC_Errors|Present_OC_Errors|CHG_Errors|CDCM_Error"
+        r"|Diagnostic_Faults|_Fault|_Error)",
+        re.IGNORECASE,
+    )
+    _FAULT_SIG_PATTERNS = re.compile(
+        r"(Error|Fault|Failed|Active_Flt_|Latched_Flt_|History_Flt_"
+        r"|sys_.*[Ee]rror|sys_.*[Tt]emp[Ee]rror|Too_Many_Failed"
+        r"|sys_highestErrCat|sys_isoerror|sys_errGeneral)",
+    )
+    # Signals in general status messages that indicate a fault
+    _STATUS_FAULT_SIGS = {
+        "PCUFault", "PCU_Fault", "EBDFailed", "ABSFailed",
+        "ABSStatus", "EBDStatus", "ESPStatus", "ESPSystemStatus",
+    }
+
+    fault_map: dict[int, list[str]] = {}
+    for msg in db.messages:
+        sigs: list[str] = []
+        # If the message name matches a fault pattern, include all its signals
+        if _FAULT_MSG_PATTERNS.search(msg.name):
+            sigs = [s.name for s in msg.signals]
+        else:
+            # Otherwise, pick individual signals that look fault-related
+            for sig in msg.signals:
+                if (
+                    _FAULT_SIG_PATTERNS.search(sig.name)
+                    or sig.name in _STATUS_FAULT_SIGS
+                ):
+                    sigs.append(sig.name)
+        if sigs:
+            fault_map[msg.frame_id] = sigs
+    return fault_map
+
+
+def is_signal_faulted(sig_name: str, value: object) -> bool:
+    """Determine if a decoded signal value indicates an active fault.
+
+    Boolean fault signals: 1 = fault present.
+    Multi-value status signals: non-zero generally means a fault state.
+    String values from decode_choices: check for known fault keywords.
+    """
+    if isinstance(value, str):
+        v = value.lower()
+        return any(kw in v for kw in ("error", "fault", "failed", "shutdown"))
+    if isinstance(value, (int, float)):
+        return value != 0
+    return False
+
+
 def parse_filter_ids(filter_str: str) -> set[int]:
     """Parse a comma-separated list of CAN IDs (decimal or 0x hex)."""
     ids = set()
