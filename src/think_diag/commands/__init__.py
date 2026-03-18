@@ -10,4 +10,5 @@ from think_diag.commands import (  # noqa: F401
     status,
     summary,
     test,
+    tui_cmd,
 )

@@ -1,0 +1,597 @@
+"""Textual TUI for Think-Diag."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from threading import Lock
+
+from textual.app import App, ComposeResult
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, DataTable, Footer, Header, RichLog, Static
+from textual.worker import get_current_worker
+from textual import work
+
+from think_diag.can import (
+    TrcMessage,
+    create_can_bus,
+    decode_message,
+    find_canable_devices,
+    find_fault_signals,
+    is_signal_faulted,
+    load_dbc,
+    parse_trc_file,
+)
+from think_diag.commands._common import format_value, THINK_LOGO
+
+
+# CAN frame IDs (decimal) for each filtered view.
+# Hex equivalents noted in comments for cross-reference with DBC.
+
+BMS_EDL_IDS: set[int] = {
+    # BMS_StartUp(0x300) .. BMS_SystemData_9(0x30A)
+    768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778,
+    # BMS_SerialNumber 1 & 2 (0x30E, 0x30F)
+    782, 783,
+    # EDL_Data00 (0x610), EDL_Data01 (0x611)
+    1552, 1553,
+    # BMS_Diagnostic_Faults 1-3 (0x721-0x723)
+    1825, 1826, 1827,
+}
+
+PCU_IDS: set[int] = {
+    784,  # PCU_Master_Command  (0x310)
+    785,  # PCU_Vehicle_Charge  (0x311)
+}
+
+CHARGE_DISCHARGE_IDS: set[int] = {
+    769,  # BMS_System_Data_0 (0x301) — voltage, current, temp, DOD
+    770,  # BMS_System_Data_1 (0x302) — max discharge current, min voltage
+    774,  # BMS_System_Data_5 (0x306) — energy content, internal resistance
+}
+
+PERFORMANCE_IDS: set[int] = {
+    769,  # BMS_System_Data_0 (0x301) — current, voltage, mean temp
+    770,  # BMS_System_Data_1 (0x302) — max discharge current
+    611,  # PCU_Information_0 (0x263) — vehicle speed, SLI voltage, temps
+}
+
+# Warning signals that are NOT faults (frame_id -> signal names).
+WARNING_SIGNALS: dict[int, list[str]] = {
+    612: [  # PCU_Information_1 (0x264)
+        "ABSWarningIndication",
+        "BrakeWarningIndication",
+        "OvertempIndication",
+        "PowerLimitIndication",
+        "AuxiliaryBatteryLowIndication",
+        "MILIndication",
+    ],
+    772: [  # BMS_System_Data_3 (0x304)
+        "Waiting_OK_Temp_Charge",
+        "Reach_EOC_please",
+    ],
+    773: [  # BMS_System_Data_4 (0x305)
+        "Waiting_OK_Temp_Discharge",
+        "No_Charge_Current",
+        "Charge_Interrupt",
+    ],
+    771: [  # BMS_System_Data_2 (0x303)
+        "sys_waiting_temp_err",
+        "sys_SOCGreater102",
+    ],
+}
+
+
+class ThinkDiagApp(App):
+    """Think-Diag Terminal User Interface."""
+
+    TITLE = "Think-Diag"
+    SUB_TITLE = "Ford Think City Diagnostics"
+
+    CSS = """
+    #sidebar {
+        width: 24;
+        dock: left;
+        background: $surface;
+        padding: 1;
+    }
+
+    #sidebar Button {
+        width: 100%;
+        margin-bottom: 1;
+    }
+
+    #content {
+        padding: 1 2;
+    }
+
+    .view-title {
+        text-style: bold;
+        color: $accent;
+        margin-bottom: 1;
+    }
+
+    #live-log {
+        height: 1fr;
+    }
+
+    #data-table {
+        height: 1fr;
+    }
+    """
+
+    BINDINGS = [
+        ("q", "quit", "Quit"),
+    ]
+
+    def __init__(
+        self,
+        dbc_path: str | None = None,
+        trc_path: str | None = None,
+    ):
+        super().__init__()
+        self.dbc_path = dbc_path
+        self.trc_path = trc_path
+        self.db = None
+        self.bus = None
+        self._lock = Lock()
+        # frame_id -> (message_name, {signal_name: value})
+        self.latest_values: dict[int, tuple[str, dict[str, object]]] = {}
+        self._fault_map: dict[int, list[str]] = {}
+        self._active_view: str | None = None
+        self._view_filter: set[int] | None = None
+        self._refresh_timer = None
+        # Trace-file mode: parsed messages kept for the live-replay view.
+        self._trc_messages: list[TrcMessage] = []
+        self._trc_mode: bool = trc_path is not None
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        with Horizontal():
+            with Vertical(id="sidebar"):
+                yield Button("Connectivity", id="btn-conn", variant="primary")
+                yield Button("Live Data", id="btn-live")
+                yield Button("Errors", id="btn-errors", variant="error")
+                yield Button("BMS & EDL", id="btn-bms")
+                yield Button("PCU Data", id="btn-pcu")
+                yield Button("Charge/Discharge", id="btn-charge", variant="warning")
+                yield Button("Performance", id="btn-perf", variant="success")
+                yield Button("Warnings", id="btn-warn", variant="warning")
+            with Vertical(id="content"):
+                if self._trc_mode:
+                    welcome = (
+                        THINK_LOGO
+                        + f"\n\nTrace file: [bold]{Path(self.trc_path).name}[/]"
+                        + "\n\nSelect a view from the sidebar."
+                    )
+                else:
+                    welcome = THINK_LOGO + "\n\nSelect a view from the sidebar."
+                yield Static(welcome, id="welcome")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.db = load_dbc(self.dbc_path)
+        self._fault_map = find_fault_signals(self.db)
+        # Keep only active/present faults (drop stored, latched, history).
+        for fid in list(self._fault_map):
+            try:
+                msg_name = self.db.get_message_by_frame_id(fid).name
+            except KeyError:
+                continue
+            if any(kw in msg_name for kw in ("Stored", "Faults_2", "Faults_3")):
+                del self._fault_map[fid]
+                continue
+            self._fault_map[fid] = [
+                s
+                for s in self._fault_map[fid]
+                if not s.startswith(("History_Flt_", "Latched_Flt_", "VCUStored"))
+            ]
+            if not self._fault_map[fid]:
+                del self._fault_map[fid]
+
+        # Pre-load trace file if provided.
+        if self._trc_mode:
+            self._trc_messages = parse_trc_file(self.trc_path)
+            # Populate latest_values with the last decoded value per frame ID.
+            for msg in self._trc_messages:
+                result = decode_message(self.db, msg.can_id, msg.data)
+                if result is not None:
+                    name, decoded = result
+                    self.latest_values[msg.can_id] = (name, decoded)
+            self.sub_title = f"Trace: {Path(self.trc_path).name}  ({len(self._trc_messages)} frames)"
+
+    # ── helpers ───────────────────────────────────────────────────────────
+
+    async def _clear_content(self) -> Vertical:
+        """Remove all children from the content area and stop the refresh timer."""
+        if self._refresh_timer is not None:
+            self._refresh_timer.stop()
+            self._refresh_timer = None
+        content = self.query_one("#content", Vertical)
+        await content.remove_children()
+        return content
+
+    def _ensure_bus(self) -> bool:
+        """Connect to the CAN bus if not already connected."""
+        if self.bus is not None:
+            return True
+        devices = find_canable_devices()
+        if not devices:
+            return False
+        try:
+            self.bus = create_can_bus(devices[0]["port"])
+            return True
+        except Exception:
+            return False
+
+    def _disconnect_bus(self) -> None:
+        """Shut down the CAN bus and clear cached data."""
+        if self.bus is not None:
+            try:
+                self.bus.shutdown()
+            except Exception:
+                pass
+            self.bus = None
+        self.latest_values.clear()
+
+    @work(thread=True, exclusive=True, group="can")
+    def _stop_can(self) -> None:
+        """No-op worker — cancels any running CAN reader via exclusive group."""
+
+    def _signal_unit(self, frame_id: int, signal_name: str) -> str:
+        """Look up the engineering unit for a signal."""
+        try:
+            sig = self.db.get_message_by_frame_id(frame_id).get_signal_by_name(
+                signal_name
+            )
+            return sig.unit if sig and sig.unit else ""
+        except Exception:
+            return ""
+
+    # ── button dispatch ───────────────────────────────────────────────────
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        btn = event.button.id
+
+        if btn == "btn-conn":
+            self._stop_can()
+            self._disconnect_bus()
+            await self._show_connectivity()
+        elif btn == "btn-live":
+            await self._show_live()
+        elif btn == "btn-errors":
+            await self._show_table("errors", "Active Errors")
+        elif btn == "btn-bms":
+            await self._show_table("dashboard", "BMS & EDL Data", BMS_EDL_IDS)
+        elif btn == "btn-pcu":
+            await self._show_table("dashboard", "PCU Data", PCU_IDS)
+        elif btn == "btn-charge":
+            await self._show_table(
+                "dashboard", "Charge / Discharge", CHARGE_DISCHARGE_IDS
+            )
+        elif btn == "btn-perf":
+            await self._show_table("dashboard", "Performance", PERFORMANCE_IDS)
+        elif btn == "btn-warn":
+            await self._show_table("warnings", "Warnings")
+
+    # ── connectivity view ─────────────────────────────────────────────────
+
+    async def _show_connectivity(self) -> None:
+        self._active_view = "conn"
+        content = await self._clear_content()
+
+        if self._trc_mode:
+            trc = Path(self.trc_path)
+            unique_ids = {m.can_id for m in self._trc_messages}
+            decoded_ids = set(self.latest_values.keys())
+            lines = [
+                "[bold green]Trace File Loaded[/]\n",
+                f"  File:            {trc.name}",
+                f"  Size:            {trc.stat().st_size / 1024:.1f} KB",
+                f"  Total frames:    {len(self._trc_messages)}",
+                f"  Unique CAN IDs:  {len(unique_ids)}",
+                f"  Decoded IDs:     {len(decoded_ids)}",
+            ]
+            if self._trc_messages:
+                span = self._trc_messages[-1].time_ms - self._trc_messages[0].time_ms
+                lines.append(f"  Time span:       {span / 1000:.1f} s")
+            text = "\n".join(lines)
+            await content.mount(
+                Static("[bold]Trace File Info[/]\n", classes="view-title")
+            )
+        else:
+            devices = find_canable_devices()
+            if devices:
+                lines = ["[bold green]CANable Device Connected[/]\n"]
+                for dev in devices:
+                    lines.append(f"  Port:         {dev['port']}")
+                    lines.append(f"  VID:PID:      {dev['vid']}:{dev['pid']}")
+                    lines.append(f"  Manufacturer: {dev['manufacturer']}")
+                    lines.append(f"  Product:      {dev['product']}")
+                text = "\n".join(lines)
+            else:
+                text = (
+                    "[bold red]No CANable devices found.[/]\n\n"
+                    "Connect a CANable USB-CAN adapter and press the button again."
+                )
+            await content.mount(
+                Static("[bold]Connectivity Test[/]\n", classes="view-title")
+            )
+
+        await content.mount(Static(text))
+
+    # ── live streaming view ───────────────────────────────────────────────
+
+    async def _show_live(self) -> None:
+        self._active_view = "live"
+        content = await self._clear_content()
+
+        if self._trc_mode:
+            title = f"Trace Replay — {Path(self.trc_path).name}"
+            await content.mount(
+                Static(f"[bold]{title}[/]\n", classes="view-title")
+            )
+            await content.mount(
+                RichLog(id="live-log", highlight=True, markup=True)
+            )
+            self._replay_trc()
+            return
+
+        if not self._ensure_bus():
+            await content.mount(
+                Static(
+                    "[bold red]No CANable device.[/] "
+                    "Connect a device and try again."
+                )
+            )
+            return
+
+        await content.mount(
+            Static("[bold]Live Data — All Messages[/]\n", classes="view-title")
+        )
+        await content.mount(RichLog(id="live-log", highlight=True, markup=True))
+        self._read_can_live()
+
+    def _format_decoded_msg(
+        self, can_id: int, data: bytes, name: str, decoded: dict[str, object],
+        *, time_ms: float | None = None,
+    ) -> str:
+        """Format a decoded CAN message for the live log."""
+        hex_data = " ".join(f"{b:02X}" for b in data)
+        time_str = f"[dim]{time_ms:>10.1f} ms[/]  " if time_ms is not None else ""
+        parts = [
+            f"{time_str}[bold yellow]{name}[/] "
+            f"[dim](0x{can_id:03X})[/]  [dim][{hex_data}][/]"
+        ]
+        for sig, val in sorted(decoded.items()):
+            unit = self._signal_unit(can_id, sig)
+            unit_str = f" {unit}" if unit else ""
+            parts.append(f"  [cyan]{sig}[/]: {format_value(val)}{unit_str}")
+        return "\n".join(parts)
+
+    @work(thread=True, exclusive=True, group="can")
+    def _replay_trc(self) -> None:
+        """Replay trace-file messages into the live log with original timing."""
+        worker = get_current_worker()
+        if not self._trc_messages:
+            self.call_from_thread(self._log_write, "[dim]No messages in trace file.[/]")
+            return
+
+        base_time = self._trc_messages[0].time_ms
+        replay_start = time.monotonic()
+
+        for msg in self._trc_messages:
+            if worker.is_cancelled:
+                break
+
+            # Wait to match original timing offset.
+            target = (msg.time_ms - base_time) / 1000.0
+            elapsed = time.monotonic() - replay_start
+            if target > elapsed:
+                time.sleep(target - elapsed)
+            if worker.is_cancelled:
+                break
+
+            result = decode_message(self.db, msg.can_id, msg.data)
+            if result is None:
+                continue
+            name, decoded = result
+            text = self._format_decoded_msg(
+                msg.can_id, msg.data, name, decoded, time_ms=msg.time_ms,
+            )
+            self.call_from_thread(self._log_write, text)
+
+        if not worker.is_cancelled:
+            self.call_from_thread(
+                self._log_write,
+                f"\n[bold green]Replay complete — {len(self._trc_messages)} frames.[/]",
+            )
+
+    @work(thread=True, exclusive=True, group="can")
+    def _read_can_live(self) -> None:
+        """Read CAN frames and stream decoded output to the live log."""
+        worker = get_current_worker()
+        while not worker.is_cancelled:
+            try:
+                frame = self.bus.recv(timeout=0.1)
+            except Exception:
+                break
+            if frame is None:
+                continue
+
+            result = decode_message(self.db, frame.arbitration_id, frame.data)
+            if result is None:
+                continue
+            name, decoded = result
+            with self._lock:
+                self.latest_values[frame.arbitration_id] = (name, decoded)
+
+            text = self._format_decoded_msg(
+                frame.arbitration_id, frame.data, name, decoded,
+            )
+            self.call_from_thread(self._log_write, text)
+
+    def _log_write(self, text: str) -> None:
+        try:
+            self.query_one("#live-log", RichLog).write(text)
+        except Exception:
+            pass
+
+    # ── table-based views (dashboard / errors / warnings) ─────────────────
+
+    async def _show_table(
+        self,
+        view_type: str,
+        title: str,
+        filter_ids: set[int] | None = None,
+    ) -> None:
+        self._active_view = view_type
+        self._view_filter = filter_ids
+        content = await self._clear_content()
+
+        if not self._trc_mode and not self._ensure_bus():
+            await content.mount(
+                Static(
+                    "[bold red]No CANable device.[/] "
+                    "Connect a device and try again."
+                )
+            )
+            return
+
+        if self._trc_mode:
+            title = f"{title}  [dim](trace)[/]"
+
+        await content.mount(
+            Static(f"[bold]{title}[/]\n", classes="view-title")
+        )
+        table = DataTable(id="data-table")
+        await content.mount(table)
+
+        if view_type == "errors":
+            table.add_columns("Source", "Signal", "Value")
+        elif view_type == "warnings":
+            table.add_columns("Source", "Signal", "State")
+        else:
+            table.add_columns("Message", "Signal", "Value", "Unit")
+
+        if self._trc_mode:
+            # Data is already in latest_values — fill the table once.
+            self._refresh_table()
+        else:
+            self._read_can_bg()
+            self._refresh_timer = self.set_interval(0.5, self._refresh_table)
+
+    @work(thread=True, exclusive=True, group="can")
+    def _read_can_bg(self) -> None:
+        """Read CAN frames in background, storing latest decoded values."""
+        worker = get_current_worker()
+        while not worker.is_cancelled:
+            try:
+                frame = self.bus.recv(timeout=0.1)
+            except Exception:
+                break
+            if frame is None:
+                continue
+            result = decode_message(self.db, frame.arbitration_id, frame.data)
+            if result is None:
+                continue
+            name, decoded = result
+            with self._lock:
+                self.latest_values[frame.arbitration_id] = (name, decoded)
+
+    def _refresh_table(self) -> None:
+        """Periodic callback — rebuild the data table from latest values."""
+        try:
+            table = self.query_one("#data-table", DataTable)
+        except Exception:
+            return
+
+        table.clear()
+        with self._lock:
+            snapshot = dict(self.latest_values)
+
+        if self._active_view == "errors":
+            self._fill_errors(table, snapshot)
+        elif self._active_view == "warnings":
+            self._fill_warnings(table, snapshot)
+        else:
+            self._fill_dashboard(table, snapshot)
+
+    def _fill_dashboard(
+        self,
+        table: DataTable,
+        snapshot: dict[int, tuple[str, dict[str, object]]],
+    ) -> None:
+        for fid in sorted(snapshot):
+            if self._view_filter is not None and fid not in self._view_filter:
+                continue
+            name, decoded = snapshot[fid]
+            for sig, val in sorted(decoded.items()):
+                unit = self._signal_unit(fid, sig)
+                table.add_row(name, sig, format_value(val), unit)
+
+    def _fill_errors(
+        self,
+        table: DataTable,
+        snapshot: dict[int, tuple[str, dict[str, object]]],
+    ) -> None:
+        count = 0
+        for fid, sig_names in self._fault_map.items():
+            if fid not in snapshot:
+                continue
+            name, decoded = snapshot[fid]
+            for sig in sig_names:
+                if sig not in decoded:
+                    continue
+                if is_signal_faulted(sig, decoded[sig]):
+                    table.add_row(name, sig, format_value(decoded[sig]))
+                    count += 1
+        if count == 0:
+            table.add_row("--", "No active errors detected", "--")
+
+    def _fill_warnings(
+        self,
+        table: DataTable,
+        snapshot: dict[int, tuple[str, dict[str, object]]],
+    ) -> None:
+        count = 0
+        for fid, sig_names in WARNING_SIGNALS.items():
+            if fid not in snapshot:
+                continue
+            name, decoded = snapshot[fid]
+            for sig in sig_names:
+                if sig not in decoded:
+                    continue
+                val = decoded[sig]
+                active = False
+                if isinstance(val, (int, float)) and val != 0:
+                    active = True
+                elif isinstance(val, str) and val.lower() not in (
+                    "off",
+                    "none",
+                    "ok",
+                    "normal",
+                    "0",
+                ):
+                    active = True
+                if active:
+                    table.add_row(name, sig, format_value(val))
+                    count += 1
+        if count == 0:
+            table.add_row("--", "No active warnings", "--")
+
+    # ── lifecycle ─────────────────────────────────────────────────────────
+
+    def action_quit(self) -> None:
+        self._stop_can()
+        self._disconnect_bus()
+        self.exit()
+
+
+def run_tui(
+    dbc_path: str | None = None,
+    trc_path: str | None = None,
+) -> None:
+    """Launch the Think-Diag TUI."""
+    app = ThinkDiagApp(dbc_path=dbc_path, trc_path=trc_path)
+    app.run()
