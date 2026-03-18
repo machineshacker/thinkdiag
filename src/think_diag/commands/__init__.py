@@ -1,0 +1,13 @@
+"""CLI command modules — each file registers one command on the shared app."""
+
+from think_diag.commands import (  # noqa: F401
+    decode,
+    faults,
+    list_messages,
+    list_signals,
+    monitor,
+    scan,
+    status,
+    summary,
+    test,
+)
