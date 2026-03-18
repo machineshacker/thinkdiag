@@ -167,6 +167,72 @@ def is_signal_faulted(sig_name: str, value: object) -> bool:
     return False
 
 
+def find_warning_signals(
+    db: cantools.database.Database,
+) -> dict[int, list[str]]:
+    """Identify signals whose DBC value definitions indicate warning states.
+
+    Scans every signal for choice labels containing warning/error keywords
+    (e.g. "General error active", "overtemp", "Fault present").  Returns a
+    dict mapping frame_id -> list of signal names that can carry a warning.
+    """
+    _WARNING_VAL = re.compile(
+        r"(error|fault|failed|shutdown|overtemp|overcurrent|overvoltage"
+        r"|warning|missing|deflation|interrupt|delayed|waiting"
+        r"|shorted|open line|limphome|low)",
+        re.IGNORECASE,
+    )
+    # Labels that *look* like a keyword match but actually mean "all clear".
+    _BENIGN_VAL = re.compile(
+        r"^(no error|no problem|no delay|fault not present"
+        r"|less than 10% failed cells|do not interrupt charging"
+        r"|no delay in (?:dis)?charge)$",
+        re.IGNORECASE,
+    )
+
+    warning_map: dict[int, list[str]] = {}
+    for msg in db.messages:
+        sigs: list[str] = []
+        for sig in msg.signals:
+            if not sig.choices:
+                continue
+            for _val, label in sig.choices.items():
+                label_str = str(label).strip()
+                if _WARNING_VAL.search(label_str) and not _BENIGN_VAL.match(
+                    label_str
+                ):
+                    sigs.append(sig.name)
+                    break
+        if sigs:
+            warning_map[msg.frame_id] = sigs
+    return warning_map
+
+
+def is_warning_active(value: object) -> bool:
+    """Return True when a decoded signal value represents a non-normal state."""
+    if isinstance(value, str):
+        return value.lower() not in (
+            "off",
+            "light off",
+            "none",
+            "ok",
+            "normal",
+            "0",
+            "no error",
+            "no problem",
+            "no delay in charge",
+            "no delay in discharge",
+            "fault not present",
+            "do not interrupt charging",
+            "less than 10% failed cells",
+            "park",
+            "unknown state",
+        )
+    if isinstance(value, (int, float)):
+        return value != 0
+    return False
+
+
 def parse_filter_ids(filter_str: str) -> set[int]:
     """Parse a comma-separated list of CAN IDs (decimal or 0x hex)."""
     ids = set()

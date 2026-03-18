@@ -18,7 +18,9 @@ from think_diag.can import (
     decode_message,
     find_canable_devices,
     find_fault_signals,
+    find_warning_signals,
     is_signal_faulted,
+    is_warning_active,
     load_dbc,
     parse_trc_file,
 )
@@ -40,14 +42,25 @@ BMS_EDL_IDS: set[int] = {
 }
 
 PCU_IDS: set[int] = {
-    784,  # PCU_Master_Command  (0x310)
-    785,  # PCU_Vehicle_Charge  (0x311)
+    514,  # PCU_Torque          (0x202) — motor torque/speed, accelerator, fault
+    593,  # PCU_Immo            (0x251) — vehicle status, immobilizer
+    611,  # PCU_Information_0   (0x263) — vehicle speed, SLI voltage, temps
+    612,  # PCU_Information_1   (0x264) — indicators, gear position, pilot signal
+    613,  # PCU_Information_2   (0x265) — econometer, speed, DOD indication
+    784,  # PCU_Master_Command  (0x310) — mode requests, charger/TIM/DC-DC status
+    785,  # PCU_Vehicle_Charge  (0x311) — charge requests, available mains current
+    849,  # PCU_LogInResponse   (0x351) — charger request, assigned ID
+    850,  # PCU_ChargerCmd      (0x352) — charger enable, power demand, voltage limit
 }
 
 CHARGE_DISCHARGE_IDS: set[int] = {
     769,  # BMS_System_Data_0 (0x301) — voltage, current, temp, DOD
     770,  # BMS_System_Data_1 (0x302) — max discharge current, min voltage
     774,  # BMS_System_Data_5 (0x306) — energy content, internal resistance
+    850,  # PCU_ChargerCmd    (0x352) — charger enable, power demand, voltage limit
+    851,  # CHG_Status1       (0x353) — charger status, mains/DC current, DC voltage
+    852,  # CHG_Status2       (0x354) — charger temps, mains voltage, available power
+    853,  # CHG_Errors        (0x355) — charger error signals
 }
 
 PERFORMANCE_IDS: set[int] = {
@@ -56,29 +69,43 @@ PERFORMANCE_IDS: set[int] = {
     611,  # PCU_Information_0 (0x263) — vehicle speed, SLI voltage, temps
 }
 
-# Warning signals that are NOT faults (frame_id -> signal names).
-WARNING_SIGNALS: dict[int, list[str]] = {
-    612: [  # PCU_Information_1 (0x264)
-        "ABSWarningIndication",
-        "BrakeWarningIndication",
-        "OvertempIndication",
-        "PowerLimitIndication",
-        "AuxiliaryBatteryLowIndication",
-        "MILIndication",
-    ],
-    772: [  # BMS_System_Data_3 (0x304)
-        "Waiting_OK_Temp_Charge",
-        "Reach_EOC_please",
-    ],
-    773: [  # BMS_System_Data_4 (0x305)
-        "Waiting_OK_Temp_Discharge",
-        "No_Charge_Current",
-        "Charge_Interrupt",
-    ],
-    771: [  # BMS_System_Data_2 (0x303)
-        "sys_waiting_temp_err",
-        "sys_SOCGreater102",
-    ],
+CAR_STATUS_IDS: set[int] = {
+    1088,  # VCU_Status        (0x440) — SW version, TPMS button, PTC ready
+    1120,  # RCM_Status        (0x460) — RIL request
+    1173,  # PAS_Status        (0x495) — power-assisted steering status
+    1200,  # ABS_Brake_2       (0x4B0) — wheel speeds
+    851,   # CHG_Status1       (0x353) — charger status, currents, voltage
+    769,   # BMS_System_Data_0 (0x301) — current, voltage, DOD, mean temp
+}
+
+POWER_STEERING_IDS: set[int] = {
+    277,  # PAS_Version (0x115) — PAS version, supplier, calibration
+}
+
+ABS_IDS: set[int] = {
+    528,  # ABS_Brake_1 (0x210) — wheel speed sensing, EBD/ABS status
+}
+
+TPMS_IDS: set[int] = {
+    836,  # TPMS_Wheel_Pressure  (0x344) — tyre pressures
+    837,  # TPMS_Status_and_HMI  (0x345) — warnings, learn status
+    838,  # TPMS_Debug           (0x346) — debug data
+}
+
+RCM_IDS: set[int] = {
+    35,    # RCM_Event          (0x023) — event notification, fuel cut-off
+    1025,  # RAC_Status         (0x401) — airbag, GPS, GSM, crash event
+    1026,  # RAC_CarShareStatus (0x402) — car sharing state
+    1027,  # RAC_Time           (0x403) — time/date
+    1028,  # RAC_Information    (0x404) — odometer, supply voltage
+    1029,  # RAC_SerialNumber1  (0x405) — serial number part 1
+    1030,  # RAC_SerialNumber2  (0x406) — serial number part 2
+}
+
+CDCM_IDS: set[int] = {
+    1032,  # CDCM_Status   (0x408) — operation state, outputs, temps
+    1033,  # CDCM_Error    (0x409) — OC/SC faults, sensor errors
+    1035,  # CDCM_ACStatus (0x40B) — AC system, inverter, heater
 }
 
 
@@ -138,6 +165,7 @@ class ThinkDiagApp(App):
         # frame_id -> (message_name, {signal_name: value})
         self.latest_values: dict[int, tuple[str, dict[str, object]]] = {}
         self._fault_map: dict[int, list[str]] = {}
+        self._warning_map: dict[int, list[str]] = {}
         self._active_view: str | None = None
         self._view_filter: set[int] | None = None
         self._refresh_timer = None
@@ -151,12 +179,18 @@ class ThinkDiagApp(App):
             with Vertical(id="sidebar"):
                 yield Button("Connectivity", id="btn-conn", variant="primary")
                 yield Button("Live Data", id="btn-live")
+                yield Button("Car Status", id="btn-status")
                 yield Button("Errors", id="btn-errors", variant="error")
+                yield Button("Warnings", id="btn-warn", variant="warning")
                 yield Button("BMS & EDL", id="btn-bms")
                 yield Button("PCU Data", id="btn-pcu")
                 yield Button("Charge/Discharge", id="btn-charge", variant="warning")
                 yield Button("Performance", id="btn-perf", variant="success")
-                yield Button("Warnings", id="btn-warn", variant="warning")
+                yield Button("PowerSteering", id="btn-pas")
+                yield Button("ABS", id="btn-abs")
+                yield Button("TPMS", id="btn-tpms")
+                yield Button("RCM", id="btn-rcm")
+                yield Button("CDCM", id="btn-cdcm")
             with Vertical(id="content"):
                 if self._trc_mode:
                     welcome = (
@@ -188,6 +222,8 @@ class ThinkDiagApp(App):
             ]
             if not self._fault_map[fid]:
                 del self._fault_map[fid]
+
+        self._warning_map = find_warning_signals(self.db)
 
         # Pre-load trace file if provided.
         if self._trc_mode:
@@ -273,6 +309,18 @@ class ThinkDiagApp(App):
             await self._show_table("dashboard", "Performance", PERFORMANCE_IDS)
         elif btn == "btn-warn":
             await self._show_table("warnings", "Warnings")
+        elif btn == "btn-status":
+            await self._show_table("dashboard", "Car Status", CAR_STATUS_IDS)
+        elif btn == "btn-pas":
+            await self._show_table("dashboard", "PowerSteering", POWER_STEERING_IDS)
+        elif btn == "btn-abs":
+            await self._show_table("dashboard", "ABS", ABS_IDS)
+        elif btn == "btn-tpms":
+            await self._show_table("dashboard", "TPMS", TPMS_IDS)
+        elif btn == "btn-rcm":
+            await self._show_table("dashboard", "RCM", RCM_IDS)
+        elif btn == "btn-cdcm":
+            await self._show_table("dashboard", "CDCM", CDCM_IDS)
 
     # ── connectivity view ─────────────────────────────────────────────────
 
@@ -555,7 +603,7 @@ class ThinkDiagApp(App):
         snapshot: dict[int, tuple[str, dict[str, object]]],
     ) -> None:
         count = 0
-        for fid, sig_names in WARNING_SIGNALS.items():
+        for fid, sig_names in sorted(self._warning_map.items()):
             if fid not in snapshot:
                 continue
             name, decoded = snapshot[fid]
@@ -563,18 +611,7 @@ class ThinkDiagApp(App):
                 if sig not in decoded:
                     continue
                 val = decoded[sig]
-                active = False
-                if isinstance(val, (int, float)) and val != 0:
-                    active = True
-                elif isinstance(val, str) and val.lower() not in (
-                    "off",
-                    "none",
-                    "ok",
-                    "normal",
-                    "0",
-                ):
-                    active = True
-                if active:
+                if is_warning_active(val):
                     table.add_row(name, sig, format_value(val))
                     count += 1
         if count == 0:

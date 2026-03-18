@@ -14,11 +14,17 @@ decode         Decode raw .trc file.
 
 The terminal user interface
 
-A button that tests Tool - car connectivity. Is it connected? 
-Live data - A live stream of *all* messages. 
-A live data button that checks for all errors
-A button that shows BMS and EDL_Data related data (all messages)
-A button for PCU related data (msg310, msg311)
-A button that shows charge or discharge information from the PCU and BMS. This should be live and refreshing. (msg301, msg302, msg306,)
-A "performance" button that shows BMS current, temperature, pcu. This should be a live dashboard and refreshing. (msg301, msg302, msg263)
-A button for all warnings that are not errors 
+Connectivity: tool - car connectivity. Is it connected? 
+Live data - A live stream of *all* messages. Can pass in a .trc
+Car Status: Status of the various car modules (msg440, msg460, msg495, msg4B0, msg353, msg301)
+Errors: A live data error checking
+Warnings: A button for all warnings that are not errors
+BMS and EDL_Data: BMS/Battery related data (all messages)
+PCU Data: PCU related data (msg310, msg311)
+Charge/Discharge: A button that shows charge or discharge information from the PCU and BMS. (msg301, msg302, msg306,)
+Performance: shows BMS current, temperature, pcu.  (msg301, msg302, msg263)
+PowerSteering: Power steering system info (msg115, )
+ABS: ABS related system info (msg210, )
+TPMS: TPMS related system info (msg344, msg345, msg346, )
+RCM: Restraint system info (msg23, msg401, msg402, msg403, msg404, msg405, msg406 )
+CDCM: Environmental support. (msg408, msg409, msg40B, )
