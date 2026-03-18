@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from textual.widgets import Button, DataTable, RichLog, Static
 
 from think_diag.tui import (
     BMS_EDL_IDS,
@@ -146,3 +147,73 @@ class TestTrcMode:
         )
         assert "ms" not in text
         assert "BMS_System_Data_0" in text
+
+
+class TestLiveDataButton:
+    """Tests for the Live Data button — regression for crash when switching views."""
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_live_data_then_other_view(self):
+        """Clicking Live Data then another button must not crash the app.
+
+        Regression: _replay_trc worker was not cancelled when switching to
+        table views in trc mode, flooding call_from_thread and making the
+        UI unresponsive.
+        """
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test() as pilot:
+            # Click Live Data — starts the replay worker.
+            await pilot.click("#btn-live")
+            await pilot.pause()
+
+            # A RichLog should be mounted for the live view.
+            app.query_one("#live-log", RichLog)
+
+            # Now switch to Errors — this should cancel the replay worker
+            # and mount a DataTable without crashing.
+            await pilot.click("#btn-errors")
+            await pilot.pause()
+
+            # The DataTable should now be visible.
+            app.query_one("#data-table", DataTable)
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_live_data_cancels_previous_worker(self):
+        """Clicking Live Data twice must not leave orphan workers."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test() as pilot:
+            await pilot.click("#btn-live")
+            await pilot.pause()
+
+            # Click Live Data again — old worker should be cancelled.
+            await pilot.click("#btn-live")
+            await pilot.pause()
+
+            # App should still be responsive; RichLog should exist.
+            app.query_one("#live-log", RichLog)
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_all_buttons_load_after_live_data(self):
+        """Every sidebar button should render content after Live Data was active."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(120, 40)) as pilot:
+            # Start with Live Data.
+            await pilot.click("#btn-live")
+            await pilot.pause()
+
+            # Cycle through every other button.
+            for btn_id in (
+                "#btn-errors", "#btn-bms", "#btn-pcu",
+                "#btn-charge", "#btn-perf", "#btn-warn", "#btn-conn",
+            ):
+                await pilot.click(btn_id)
+                await pilot.pause()
+
+                # Content area should have children (not be empty).
+                content = app.query_one("#content")
+                assert len(content.children) > 0, (
+                    f"Content area empty after clicking {btn_id}"
+                )

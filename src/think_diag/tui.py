@@ -252,9 +252,9 @@ class ThinkDiagApp(App):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         btn = event.button.id
+        self._stop_can()
 
         if btn == "btn-conn":
-            self._stop_can()
             self._disconnect_bus()
             await self._show_connectivity()
         elif btn == "btn-live":
