@@ -56,7 +56,7 @@ THINK_CAR = r"""
 _HELP_TEXT = (
     "Diagnostic tool for the Ford Think electric vehicle.\n\n"
     "\b\n" + THINK_LOGO + "\n"
-    #"\b\n" + THINK_CAR
+    "\b\n" + THINK_CAR
 )
 
 app = typer.Typer(

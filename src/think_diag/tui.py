@@ -8,7 +8,7 @@ from threading import Lock
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, DataTable, Footer, Header, RichLog, Static
+from textual.widgets import Button, DataTable, RichLog, Static
 from textual.worker import get_current_worker
 from textual import work
 
@@ -116,34 +116,236 @@ class ThinkDiagApp(App):
     SUB_TITLE = "Ford Think City Diagnostics"
 
     CSS = """
-    #sidebar {
-        width: 24;
-        dock: left;
-        background: $surface;
-        padding: 1;
+    Screen {
+        background: #0a0a14;
     }
+
+    /* ── frame structure ──────────────────────────────── */
+
+    #td-header {
+        dock: top;
+        height: 2;
+    }
+
+    #td-bar-top {
+        height: 1;
+        background: #3b4354;
+    }
+
+    #td-elbow-top {
+        height: 1;
+    }
+
+    #td-cap-top {
+        width: 27;
+        height: 1;
+        background: #3b4354;
+    }
+
+    #td-title {
+        width: 1fr;
+        height: 1;
+        color: #cc8855;
+        text-style: bold;
+        text-align: right;
+        padding: 0 2;
+        content-align: right middle;
+    }
+
+    #td-footer {
+        dock: bottom;
+        height: 2;
+    }
+
+    #td-elbow-bottom {
+        height: 1;
+    }
+
+    #td-cap-bottom {
+        width: 27;
+        height: 1;
+        background: #3b4354;
+    }
+
+    #td-status {
+        width: 1fr;
+        height: 1;
+        color: #8899aa;
+        padding: 0 2;
+        content-align: right middle;
+    }
+
+    #td-bar-bottom {
+        height: 1;
+        background: #3b4354;
+    }
+
+    /* ── Sidebar & connecting strip ──────────────────── */
+
+    #sidebar {
+        width: 26;
+        background: #0a0a14;
+        padding: 1 0 0 0;
+        overflow-y: auto;
+    }
+
+    #td-strip {
+        width: 1;
+        background: #3b4354;
+    }
+
+    .td-gap {
+        height: 1;
+    }
+
+    /* ── Base button styling ────────────────────────────── */
 
     #sidebar Button {
         width: 100%;
-        margin-bottom: 1;
+        height: 3;
+        margin: 0 0 1 0;
+        border: none;
+        text-style: bold;
+        content-align: center middle;
+        padding: 0 1;
     }
+
+    #sidebar Button:hover {
+        border: none;
+    }
+
+    #sidebar Button:focus {
+        border: none;
+        text-style: bold underline;
+    }
+
+    #sidebar Button.-active {
+        border: none;
+        tint: transparent;
+    }
+
+    /* ── button color groups ─────────────────────────── */
+
+    /* Dark slate */
+    #btn-conn, #btn-bms, #btn-perf, #btn-abs, #btn-cdcm {
+        background: #3b4354;
+        color: #8899aa;
+    }
+    #btn-conn:hover, #btn-bms:hover, #btn-perf:hover,
+    #btn-abs:hover, #btn-cdcm:hover {
+        background: #4e5d73;
+        color: #ccddef;
+    }
+
+    /* Blue-gray */
+    #btn-pcu, #btn-charge {
+        background: #475466;
+        color: #aabbcc;
+    }
+    #btn-pcu:hover, #btn-charge:hover {
+        background: #576678;
+        color: #ccddef;
+    }
+
+    /* Lavender */
+    #btn-live {
+        background: #9b99b5;
+        color: #1a1c24;
+    }
+    #btn-live:hover {
+        background: #aeacc7;
+        color: #1a1c24;
+    }
+
+    /* Cyan */
+    #btn-status {
+        background: #5bb4e5;
+        color: #1a1c24;
+    }
+    #btn-status:hover {
+        background: #7bc5ef;
+        color: #1a1c24;
+    }
+
+    /* Copper */
+    #btn-warn {
+        background: #cc8855;
+        color: #1a1c24;
+    }
+    #btn-warn:hover {
+        background: #dd9966;
+        color: #1a1c24;
+    }
+
+    /* Red */
+    #btn-errors, #btn-pas {
+        background: #ee4422;
+        color: #1a1c24;
+    }
+    #btn-errors:hover, #btn-pas:hover {
+        background: #ff6644;
+        color: #1a1c24;
+    }
+
+    /* Dark red */
+    #btn-tpms {
+        background: #993333;
+        color: #ddbbbb;
+    }
+    #btn-tpms:hover {
+        background: #aa4444;
+        color: #ffdddd;
+    }
+
+    /* Maroon */
+    #btn-rcm {
+        background: #773333;
+        color: #ddbbbb;
+    }
+    #btn-rcm:hover {
+        background: #884444;
+        color: #ffdddd;
+    }
+
+    /* ── Content area ────────────────────────────────── */
 
     #content {
         padding: 1 2;
+        background: #0a0a14;
     }
 
     .view-title {
         text-style: bold;
-        color: $accent;
+        color: #cc8855;
         margin-bottom: 1;
     }
 
     #live-log {
         height: 1fr;
+        background: #0a0a14;
     }
 
     #data-table {
         height: 1fr;
+    }
+
+    DataTable > .datatable--header {
+        background: #3b4354;
+        color: #cc8855;
+        text-style: bold;
+    }
+
+    DataTable > .datatable--cursor {
+        background: #475466;
+        color: #ccddef;
+    }
+
+    DataTable > .datatable--hover {
+        background: #2a3040;
+    }
+
+    #welcome {
+        color: #cc8855;
     }
     """
 
@@ -174,23 +376,37 @@ class ThinkDiagApp(App):
         self._trc_mode: bool = trc_path is not None
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
-        with Horizontal():
+        # Top frame: full-width bar + elbow connecting to sidebar
+        with Vertical(id="td-header"):
+            yield Static("", id="td-bar-top")
+            with Horizontal(id="td-elbow-top"):
+                yield Static("", id="td-cap-top")
+                yield Static(
+                    "[#3b4354]\u2570\u2501\u2501[/]  "
+                    "THINK-DIAG  \u2014  FORD THINK CITY DIAGNOSTICS",
+                    id="td-title",
+                )
+
+        # Main area: sidebar | connecting strip | content
+        with Horizontal(id="main"):
             with Vertical(id="sidebar"):
-                yield Button("Connectivity", id="btn-conn", variant="primary")
-                yield Button("Live Data", id="btn-live")
-                yield Button("Car Status", id="btn-status")
-                yield Button("Errors", id="btn-errors", variant="error")
-                yield Button("Warnings", id="btn-warn", variant="warning")
+                yield Button("CONNECTIVITY", id="btn-conn")
+                yield Button("LIVE DATA", id="btn-live")
+                yield Button("CAR STATUS", id="btn-status")
+                yield Button("ERRORS", id="btn-errors")
+                yield Button("WARNINGS", id="btn-warn")
+                yield Static("", classes="td-gap")
                 yield Button("BMS & EDL", id="btn-bms")
-                yield Button("PCU Data", id="btn-pcu")
-                yield Button("Charge/Discharge", id="btn-charge", variant="warning")
-                yield Button("Performance", id="btn-perf", variant="success")
-                yield Button("PowerSteering", id="btn-pas")
+                yield Button("PCU DATA", id="btn-pcu")
+                yield Button("POWER", id="btn-charge")
+                yield Button("PERFORMANCE", id="btn-perf")
+                yield Static("", classes="td-gap")
+                yield Button("PAS", id="btn-pas")
                 yield Button("ABS", id="btn-abs")
                 yield Button("TPMS", id="btn-tpms")
                 yield Button("RCM", id="btn-rcm")
                 yield Button("CDCM", id="btn-cdcm")
+            yield Static("", id="td-strip")
             with Vertical(id="content"):
                 if self._trc_mode:
                     welcome = (
@@ -201,7 +417,16 @@ class ThinkDiagApp(App):
                 else:
                     welcome = THINK_LOGO + "\n\nSelect a view from the sidebar."
                 yield Static(welcome, id="welcome")
-        yield Footer()
+
+        # Bottom frame: elbow + full-width bar
+        with Vertical(id="td-footer"):
+            with Horizontal(id="td-elbow-bottom"):
+                yield Static("", id="td-cap-bottom")
+                yield Static(
+                    "[#3b4354]\u256d\u2501\u2501[/]  [Q] QUIT",
+                    id="td-status",
+                )
+            yield Static("", id="td-bar-bottom")
 
     def on_mount(self) -> None:
         self.db = load_dbc(self.dbc_path)
@@ -234,7 +459,14 @@ class ThinkDiagApp(App):
                 if result is not None:
                     name, decoded = result
                     self.latest_values[msg.can_id] = (name, decoded)
-            self.sub_title = f"Trace: {Path(self.trc_path).name}  ({len(self._trc_messages)} frames)"
+            try:
+                title = self.query_one("#td-title", Static)
+                title.update(
+                    f"THINK-DIAG  \u2014  TRACE: {Path(self.trc_path).name}"
+                    f"  ({len(self._trc_messages)} frames)"
+                )
+            except Exception:
+                pass
 
     # ── helpers ───────────────────────────────────────────────────────────
 
