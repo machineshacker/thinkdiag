@@ -1,14 +1,16 @@
 """CAN bus trace parsing and decoding for Think City EV."""
 
-import glob
 import re
 from pathlib import Path
 from typing import NamedTuple
 
 import cantools
+from serial.tools import list_ports
 
 # CANable device constants
 CANABLE_USB_VID_PID = "1a86:7523"
+CANABLE_USB_VID = 0x1A86
+CANABLE_USB_PID = 0x7523
 CANABLE_SERIAL_BAUDRATE = 115200
 CAN_BITRATE = 500_000
 
@@ -244,42 +246,42 @@ def parse_filter_ids(filter_str: str) -> set[int]:
 # --- USB/CAN interface detection ---
 
 
-def _read_sysfs(path: str) -> str | None:
-    """Read a sysfs attribute, returning None on failure."""
-    try:
-        return Path(path).read_text().strip()
-    except OSError:
-        return None
+def list_serial_devices() -> list[dict[str, str]]:
+    """Return all USB serial ports found on the system.
+
+    Unlike find_canable_devices(), this applies no VID/PID filter.
+    Returns a list of dicts with keys: port, vid, pid, manufacturer, product.
+    """
+    devices = []
+    for port_info in sorted(list_ports.comports(), key=lambda p: p.device):
+        if port_info.vid is None:
+            continue  # skip non-USB ports (e.g. Bluetooth pseudo-ttys)
+        devices.append({
+            "port": port_info.device,
+            "vid": f"{port_info.vid:04x}",
+            "pid": f"{port_info.pid:04x}",
+            "manufacturer": port_info.manufacturer or "Unknown",
+            "product": port_info.description or "Unknown",
+        })
+    return devices
 
 
 def find_canable_devices() -> list[dict[str, str]]:
     """Detect CANable (CH340) devices on USB serial ports.
 
+    Uses pyserial's cross-platform port enumeration (works on Linux and macOS).
     Returns a list of dicts with keys: port, vid, pid, manufacturer, product.
     """
     devices = []
-    for tty_path in sorted(glob.glob("/sys/class/tty/ttyUSB*")):
-        device_link = Path(tty_path) / "device" / ".." / ".."
-        try:
-            usb_dir = device_link.resolve()
-        except OSError:
+    for port_info in sorted(list_ports.comports(), key=lambda p: p.device):
+        if port_info.vid != CANABLE_USB_VID or port_info.pid != CANABLE_USB_PID:
             continue
-
-        vid = _read_sysfs(str(usb_dir / "idVendor"))
-        pid = _read_sysfs(str(usb_dir / "idProduct"))
-        if vid is None or pid is None:
-            continue
-
-        if f"{vid}:{pid}" != CANABLE_USB_VID_PID:
-            continue
-
-        port_name = Path(tty_path).name
         devices.append({
-            "port": f"/dev/{port_name}",
-            "vid": vid,
-            "pid": pid,
-            "manufacturer": _read_sysfs(str(usb_dir / "manufacturer")) or "Unknown",
-            "product": _read_sysfs(str(usb_dir / "product")) or "Unknown",
+            "port": port_info.device,
+            "vid": f"{port_info.vid:04x}",
+            "pid": f"{port_info.pid:04x}",
+            "manufacturer": port_info.manufacturer or "Unknown",
+            "product": port_info.description or "Unknown",
         })
 
     return devices

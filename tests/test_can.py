@@ -1,13 +1,18 @@
 """Tests for CAN trace parsing and decoding."""
 
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 from typer.testing import CliRunner
 
 from think_diag.can import (
+    CANABLE_USB_PID,
+    CANABLE_USB_VID,
+    CANABLE_USB_VID_PID,
     TrcMessage,
     decode_message,
+    find_canable_devices,
     find_dbc,
     load_dbc,
     parse_filter_ids,
@@ -64,6 +69,71 @@ class TestParseFilterIds:
         assert parse_filter_ids("769,0x302") == {769, 0x302}
 
 
+class TestFindCanableDevices:
+    def _make_port(self, device, vid, pid, manufacturer=None, description=None):
+        p = MagicMock()
+        p.device = device
+        p.vid = vid
+        p.pid = pid
+        p.manufacturer = manufacturer
+        p.description = description
+        return p
+
+    def test_returns_matching_device(self):
+        port = self._make_port(
+            "/dev/cu.usbserial-110",
+            CANABLE_USB_VID,
+            CANABLE_USB_PID,
+            manufacturer=None,
+            description="USB Serial",
+        )
+        with patch("think_diag.can.list_ports.comports", return_value=[port]):
+            devices = find_canable_devices()
+        assert len(devices) == 1
+        assert devices[0]["port"] == "/dev/cu.usbserial-110"
+        assert devices[0]["vid"] == "1a86"
+        assert devices[0]["pid"] == "7523"
+        assert devices[0]["product"] == "USB Serial"
+        assert devices[0]["manufacturer"] == "Unknown"
+
+    def test_skips_non_matching_device(self):
+        port = self._make_port("/dev/ttyUSB0", 0x0403, 0x6001)  # FTDI, not CH340
+        with patch("think_diag.can.list_ports.comports", return_value=[port]):
+            devices = find_canable_devices()
+        assert devices == []
+
+    def test_returns_empty_when_no_ports(self):
+        with patch("think_diag.can.list_ports.comports", return_value=[]):
+            devices = find_canable_devices()
+        assert devices == []
+
+    def test_multiple_ports_filters_correctly(self):
+        canable = self._make_port("/dev/cu.usbserial-110", CANABLE_USB_VID, CANABLE_USB_PID)
+        other = self._make_port("/dev/cu.Bluetooth-Incoming-Port", None, None)
+        with patch("think_diag.can.list_ports.comports", return_value=[canable, other]):
+            devices = find_canable_devices()
+        assert len(devices) == 1
+        assert devices[0]["port"] == "/dev/cu.usbserial-110"
+
+    def test_vid_pid_constants(self):
+        """Verify VID/PID constants match the expected CANable CH340 values."""
+        assert CANABLE_USB_VID == 0x1A86
+        assert CANABLE_USB_PID == 0x7523
+        assert CANABLE_USB_VID_PID == "1a86:7523"
+
+    def test_real_device_detected(self):
+        """Integration test: finds the physical CANable device when connected.
+
+        Skipped automatically when no CANable device is present.
+        """
+        devices = find_canable_devices()
+        if not devices:
+            pytest.skip("No CANable device connected")
+        assert devices[0]["vid"] == "1a86"
+        assert devices[0]["pid"] == "7523"
+        assert Path(devices[0]["port"]).exists()
+
+
 class TestDbc:
     def test_find_dbc(self):
         path = find_dbc()
@@ -100,7 +170,7 @@ class TestCliCommands:
     def test_list_messages(self):
         result = runner.invoke(app, ["list-messages"])
         assert result.exit_code == 0
-        assert "messages total" in result.output
+        assert "messages shown" in result.output
 
     @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample trace file not available")
     def test_decode(self):
