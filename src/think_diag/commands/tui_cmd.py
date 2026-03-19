@@ -15,6 +15,10 @@ def tui(
         typer.Argument(help="Path to .trc trace file (omit for live CAN mode)"),
     ] = None,
     dbc: DbcOption = None,
+    baud: Annotated[
+        int,
+        typer.Option("--baud", help="Serial baud rate for SLCAN adapter (default: 2000000)"),
+    ] = 2_000_000,
 ):
     """Launch the interactive terminal user interface.
 
@@ -26,4 +30,4 @@ def tui(
     if trc_file is not None and not trc_file.exists():
         raise typer.BadParameter(f"Trace file not found: {trc_file}")
 
-    run_tui(dbc_path=dbc, trc_path=str(trc_file) if trc_file else None)
+    run_tui(dbc_path=dbc, trc_path=str(trc_file) if trc_file else None, tty_baudrate=baud)

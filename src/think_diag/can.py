@@ -11,7 +11,6 @@ from serial.tools import list_ports
 CANABLE_USB_VID_PID = "1a86:7523"
 CANABLE_USB_VID = 0x1A86
 CANABLE_USB_PID = 0x7523
-CANABLE_SERIAL_BAUDRATE = 115200
 CAN_BITRATE = 500_000
 
 
@@ -287,13 +286,123 @@ def find_canable_devices() -> list[dict[str, str]]:
     return devices
 
 
-def create_can_bus(port: str = "/dev/ttyUSB0") -> "can.BusABC":
-    """Create a python-can Bus connected to a CANable via SLCAN."""
+def create_can_bus(port: str = "/dev/ttyUSB0", tty_baudrate: int = 2_000_000) -> "can.BusABC":
+    """Create a python-can Bus connected to a SLCAN adapter.
+
+    tty_baudrate controls the serial link speed. Most SLCAN adapters run at
+    115,200 baud; generic CH340/SJA1000 analyzers typically use 2,000,000 baud.
+    """
     import can
 
     return can.Bus(
         interface="slcan",
         channel=port,
         bitrate=CAN_BITRATE,
-        ttyBaudrate=CANABLE_SERIAL_BAUDRATE,
+        ttyBaudrate=tty_baudrate,
     )
+
+
+# ---------------------------------------------------------------------------
+# Binary serial protocol  (AA [0xC0|DLC] ID_LE[2] DATA[DLC] 55)
+# Used by many Chinese USB-CAN analyzers (CH340-based, 2 Mbaud).
+# ---------------------------------------------------------------------------
+
+class BinaryCANFrame:
+    """A CAN frame decoded from the AA…55 binary serial protocol."""
+
+    __slots__ = ("arbitration_id", "data", "is_extended_id")
+
+    def __init__(self, arbitration_id: int, data: bytes, is_extended_id: bool = False):
+        self.arbitration_id = arbitration_id
+        self.data = data
+        self.is_extended_id = is_extended_id
+
+
+class BinarySerialBus:
+    """CAN bus reader for the AA [0xC0|DLC] ID_LE[2] DATA[DLC] 55 binary protocol.
+
+    The device streams frames autonomously at power-on — no init commands required.
+    """
+
+    _START = 0xAA
+    _END = 0x55
+
+    def __init__(self, port: str, tty_baudrate: int = 2_000_000):
+        import serial as _serial
+        self._ser = _serial.Serial(port, baudrate=tty_baudrate, timeout=0.5)
+        self._buf = bytearray()
+
+    def recv(self, timeout: float = 2.0) -> BinaryCANFrame | None:
+        import time
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            chunk = self._ser.read(512)
+            if chunk:
+                self._buf += chunk
+            frame = self._parse_next()
+            if frame is not None:
+                return frame
+        return None
+
+    def _parse_next(self) -> BinaryCANFrame | None:
+        buf = self._buf
+        while len(buf) >= 5:  # minimum frame: AA INFO ID_L ID_H 55 (DLC=0)
+            idx = buf.find(self._START)
+            if idx == -1:
+                buf.clear()
+                return None
+            if idx:
+                del buf[:idx]
+            if len(buf) < 2:
+                return None
+            dlc = buf[1] & 0x0F
+            frame_len = 5 + dlc
+            if len(buf) < frame_len:
+                return None
+            if buf[frame_len - 1] != self._END:
+                del buf[0]  # resync past this AA byte
+                continue
+            can_id = buf[2] | (buf[3] << 8)
+            data = bytes(buf[4:4 + dlc])
+            del buf[:frame_len]
+            return BinaryCANFrame(can_id, data)
+        return None
+
+    def __iter__(self):
+        while True:
+            frame = self.recv(timeout=2.0)
+            if frame is not None:
+                yield frame
+
+    def shutdown(self) -> None:
+        self._ser.close()
+
+
+def detect_bus_protocol(port: str, tty_baudrate: int) -> str:
+    """Sniff the serial port and return 'binary' or 'slcan'.
+
+    Opens the port at the given baud rate, reads up to 128 bytes for 1 second,
+    and looks for the AA…55 binary frame pattern.
+    """
+    import serial as _serial
+    try:
+        ser = _serial.Serial(port, baudrate=tty_baudrate, timeout=1.0)
+    except _serial.SerialException:
+        return "slcan"
+    with ser:
+        sample = ser.read(128)
+    if len(sample) < 4:
+        return "slcan"
+    # Binary protocol: 0xAA start + 0x55 end bytes appear in multiples
+    if sample.count(0xAA) >= 2 and 0x55 in sample:
+        return "binary"
+    return "slcan"
+
+
+def open_bus(port: str, tty_baudrate: int = 2_000_000, protocol: str = "auto") -> "BinarySerialBus | can.BusABC":
+    """Open the appropriate bus object based on detected or specified protocol."""
+    if protocol == "auto":
+        protocol = detect_bus_protocol(port, tty_baudrate)
+    if protocol == "binary":
+        return BinarySerialBus(port, tty_baudrate)
+    return create_can_bus(port, tty_baudrate)

@@ -14,7 +14,7 @@ from textual import work
 
 from think_diag.can import (
     TrcMessage,
-    create_can_bus,
+    open_bus,
     decode_message,
     find_canable_devices,
     find_fault_signals,
@@ -357,10 +357,12 @@ class ThinkDiagApp(App):
         self,
         dbc_path: str | None = None,
         trc_path: str | None = None,
+        tty_baudrate: int = 2_000_000,
     ):
         super().__init__()
         self.dbc_path = dbc_path
         self.trc_path = trc_path
+        self.tty_baudrate = tty_baudrate
         self.db = None
         self.bus = None
         self._lock = Lock()
@@ -371,6 +373,8 @@ class ThinkDiagApp(App):
         self._active_view: str | None = None
         self._view_filter: set[int] | None = None
         self._refresh_timer = None
+        self._dashboard_row_keys: set[str] = set()
+        self._col_value_key = None  # ColumnKey for "Value" in dashboard table
         # Trace-file mode: parsed messages kept for the live-replay view.
         self._trc_messages: list[TrcMessage] = []
         self._trc_mode: bool = trc_path is not None
@@ -487,7 +491,7 @@ class ThinkDiagApp(App):
         if not devices:
             return False
         try:
-            self.bus = create_can_bus(devices[0]["port"])
+            self.bus = open_bus(devices[0]["port"], tty_baudrate=self.tty_baudrate)
             return True
         except Exception:
             return False
@@ -752,7 +756,9 @@ class ThinkDiagApp(App):
         elif view_type == "warnings":
             table.add_columns("Source", "Signal", "State")
         else:
-            table.add_columns("Message", "Signal", "Value", "Unit")
+            _cols = table.add_columns("Message", "Signal", "Value", "Unit")
+            self._col_value_key = _cols[2]
+            self._dashboard_row_keys = set()
 
         if self._trc_mode:
             # Data is already in latest_values — fill the table once.
@@ -780,21 +786,23 @@ class ThinkDiagApp(App):
                 self.latest_values[frame.arbitration_id] = (name, decoded)
 
     def _refresh_table(self) -> None:
-        """Periodic callback — rebuild the data table from latest values."""
+        """Periodic callback — update the data table from latest values."""
         try:
             table = self.query_one("#data-table", DataTable)
         except Exception:
             return
 
-        table.clear()
         with self._lock:
             snapshot = dict(self.latest_values)
 
         if self._active_view == "errors":
+            table.clear()
             self._fill_errors(table, snapshot)
         elif self._active_view == "warnings":
+            table.clear()
             self._fill_warnings(table, snapshot)
         else:
+            # Dashboard: update in-place — never clears, so scroll position is preserved.
             self._fill_dashboard(table, snapshot)
 
     def _fill_dashboard(
@@ -802,13 +810,25 @@ class ThinkDiagApp(App):
         table: DataTable,
         snapshot: dict[int, tuple[str, dict[str, object]]],
     ) -> None:
+        wanted: dict[str, tuple] = {}
         for fid in sorted(snapshot):
             if self._view_filter is not None and fid not in self._view_filter:
                 continue
             name, decoded = snapshot[fid]
             for sig, val in sorted(decoded.items()):
                 unit = self._signal_unit(fid, sig)
-                table.add_row(name, sig, format_value(val), unit)
+                wanted[f"{fid}:{sig}"] = (name, sig, format_value(val), unit)
+
+        for row_key, (name, sig, val_str, unit) in wanted.items():
+            if row_key in self._dashboard_row_keys:
+                table.update_cell(row_key, self._col_value_key, val_str)
+            else:
+                table.add_row(name, sig, val_str, unit, key=row_key)
+                self._dashboard_row_keys.add(row_key)
+
+        for row_key in self._dashboard_row_keys - wanted.keys():
+            table.remove_row(row_key)
+        self._dashboard_row_keys &= wanted.keys()
 
     def _fill_errors(
         self,
@@ -860,7 +880,8 @@ class ThinkDiagApp(App):
 def run_tui(
     dbc_path: str | None = None,
     trc_path: str | None = None,
+    tty_baudrate: int = 2_000_000,
 ) -> None:
     """Launch the Think-Diag TUI."""
-    app = ThinkDiagApp(dbc_path=dbc_path, trc_path=trc_path)
+    app = ThinkDiagApp(dbc_path=dbc_path, trc_path=trc_path, tty_baudrate=tty_baudrate)
     app.run()

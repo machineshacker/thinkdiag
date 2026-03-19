@@ -6,6 +6,7 @@ from think_diag.commands import (  # noqa: F401
     list_messages,
     list_signals,
     monitor,
+    probe,
     scan,
     status,
     summary,

@@ -8,10 +8,10 @@ from typing import Annotated, Optional
 import typer
 
 from think_diag.can import (
-    create_can_bus,
     decode_message,
     find_canable_devices,
     load_dbc,
+    open_bus,
     parse_filter_ids,
 )
 from think_diag.commands._common import (
@@ -38,6 +38,14 @@ def monitor(
         Optional[Path],
         typer.Option("--trc", help="Save captured frames to a .trc trace file"),
     ] = None,
+    baud: Annotated[
+        int,
+        typer.Option("--baud", help="Serial baud rate (default: 2000000 for binary protocol adapters)"),
+    ] = 2_000_000,
+    protocol: Annotated[
+        str,
+        typer.Option("--protocol", help="Frame protocol: auto, slcan, binary (default: auto)"),
+    ] = "auto",
 ):
     """Monitor live car messages."""
     # Auto-detect port if not specified
@@ -54,10 +62,15 @@ def monitor(
 
     filter_ids = parse_filter_ids(filter) if filter else None
 
-    console.print(f"\n[bold green]  LIVE MONITOR[/] - {port} @ 500 kbit/s")
+    if protocol == "auto":
+        from think_diag.can import detect_bus_protocol
+        protocol = detect_bus_protocol(port, baud)
+        console.print(f"[dim]  Detected protocol: {protocol}[/]")
+
+    console.print(f"\n[bold green]  LIVE MONITOR[/] - {port} @ 500 kbit/s  [dim](serial {baud} baud, {protocol})[/]")
     console.print("  Press Ctrl+C to stop\n")
 
-    bus = create_can_bus(port)
+    bus = open_bus(port, tty_baudrate=baud, protocol=protocol)
     decoded_count = 0
     msg_num = 0
 
@@ -84,8 +97,13 @@ def monitor(
         start_time = time.monotonic()
         console.print(f"[dim]  Recording to {trc}[/]")
 
+    console.print("[dim]  Waiting for CAN frames...[/]")
     try:
-        for frame in bus:
+        while True:
+            frame = bus.recv(timeout=2.0)
+            if frame is None:
+                console.print("[dim]  No frame in 2 s — bus open but no traffic?[/]")
+                continue
             msg_num += 1
 
             # Write every frame to .trc (before filtering)

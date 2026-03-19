@@ -7,12 +7,12 @@ import typer
 from rich.table import Table
 
 from think_diag.can import (
-    create_can_bus,
     decode_message,
     find_canable_devices,
     find_fault_signals,
     is_signal_faulted,
     load_dbc,
+    open_bus,
     parse_trc_file,
 )
 from think_diag.commands._common import DbcOption, app, console, format_value
@@ -143,7 +143,7 @@ def faults(
         console.print(f"\n[bold red]  FAULT MONITOR[/] - {port} @ 500 kbit/s")
         console.print("  Press Ctrl+C to stop\n")
 
-        bus = create_can_bus(port)
+        bus = open_bus(port)
         try:
             for frame in bus:
                 _process_frame(frame.arbitration_id, frame.data)
