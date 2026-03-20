@@ -19,7 +19,7 @@ Live data - A live stream of *all* messages. Can pass in a .trc
 Car Status: Status of the various car modules (msg440, msg460, msg495, msg4B0, msg353, msg301)
 Errors: A live data error checking
 Warnings: A button for all warnings that are not errors
-BMS status: check and clear hard fault of bms with confirmation. (msg 0x611)
+BMS status: check and clear hard fault of bms with confirmation. (msg 0x611 to read, )
 BMS and EDL_Data: BMS/Battery related data (all messages)
 PCU Data: PCU related data (msg310, msg311)
 Charge/Discharge: A button that shows charge or discharge information from the PCU and BMS. (msg301, msg302, msg306,)

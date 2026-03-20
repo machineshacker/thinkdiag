@@ -980,7 +980,7 @@ class ThinkDiagApp(App):
 
     async def _show_bms_status(self) -> None:
         self._active_view = "bms_status"
-        self._view_filter = {EDL_DATA00_ID}
+        self._view_filter = {EDL_DATA00_ID, 0x611}
         content = await self._clear_content()
 
         if not self._trc_mode and not self._ensure_bus():
@@ -992,7 +992,7 @@ class ThinkDiagApp(App):
             )
             return
 
-        title = "BMS Status (EDL_Data00 — 0x610)"
+        title = "BMS Status (EDL_Data00/01 — 0x610, 0x611)"
         if self._trc_mode:
             title += "  [dim](trace)[/]"
 
@@ -1083,6 +1083,13 @@ class ThinkDiagApp(App):
             if sig in ("BMS_Contactor_Conditions_Code", "BMS_Highest_Err_Reason"):
                 continue
             rows.append((f"sig_{sig}", sig, format_value(val), "", ""))
+
+        # EDL_Data01 (0x611) signals: SOC, cell voltages, etc.
+        edl01 = snapshot.get(0x611)
+        if edl01 is not None:
+            _name01, decoded01 = edl01
+            for sig, val in sorted(decoded01.items()):
+                rows.append((f"edl01_{sig}", sig, format_value(val), "", ""))
 
         for row_key, label, code_str, status_str, desc in rows:
             if row_key in self._dashboard_row_keys:
