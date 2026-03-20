@@ -264,14 +264,15 @@ class TestLiveDataButton:
     async def test_all_buttons_load_after_live_data(self):
         """Every sidebar button should render content after Live Data was active."""
         app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
-        async with app.run_test(size=(120, 60)) as pilot:
+        async with app.run_test(size=(120, 70)) as pilot:
             # Start with Live Data.
             await pilot.click("#btn-live")
             await pilot.pause()
 
             # Cycle through every other button.
             for btn_id in (
-                "#btn-status", "#btn-errors", "#btn-warn",
+                "#btn-status", "#btn-errors",
+                "#btn-bms-status",
                 "#btn-bms", "#btn-pcu", "#btn-charge", "#btn-perf",
                 "#btn-pas", "#btn-abs", "#btn-tpms",
                 "#btn-rcm", "#btn-cdcm", "#btn-conn",
@@ -286,43 +287,3 @@ class TestLiveDataButton:
                 )
 
 
-class TestWarningsView:
-    """Tests for the dynamically-populated Warnings view."""
-
-    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
-    @pytest.mark.asyncio
-    async def test_warnings_view_renders_table(self):
-        """Clicking Warnings should mount a DataTable with rows."""
-        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
-        async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.click("#btn-warn")
-            await pilot.pause()
-
-            table = app.query_one("#data-table", DataTable)
-            assert table.row_count > 0
-
-    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
-    @pytest.mark.asyncio
-    async def test_warnings_view_includes_sys_errGeneral(self):
-        """The warnings table should show sys_errGeneral from the DBC."""
-        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
-        async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.click("#btn-warn")
-            await pilot.pause()
-
-            # sys_errGeneral (frame 770) must be in the warning map.
-            assert 770 in app._warning_map
-            assert "sys_errGeneral" in app._warning_map[770]
-
-    def test_find_warning_signals_covers_more_than_old_hardcoded(self):
-        """Dynamic scan should find more warning signals than the old 4-frame set."""
-        db = load_dbc()
-        wmap = find_warning_signals(db)
-
-        # Old hardcoded set only covered frames 612, 771, 772, 773.
-        # Dynamic scan should find additional frames.
-        old_frames = {612, 771, 772, 773}
-        new_frames = set(wmap.keys()) - old_frames
-        assert len(new_frames) > 0, (
-            "Dynamic scan should discover warning signals beyond the old hardcoded set"
-        )

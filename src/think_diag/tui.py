@@ -12,7 +12,17 @@ from textual.widgets import Button, DataTable, RichLog, Static
 from textual.worker import get_current_worker
 from textual import work
 
+from think_diag.bms_codes import (
+    EDL_DATA00_ID,
+    decode_contactor_code,
+    decode_err_reason,
+    needs_bms_reset,
+)
 from think_diag.can import (
+    BMS_RESET_ACK_DATA,
+    BMS_RESET_ACK_ID,
+    BMS_RESET_DATA,
+    BMS_RESET_ID,
     TrcMessage,
     open_bus,
     decode_message,
@@ -23,6 +33,7 @@ from think_diag.can import (
     is_warning_active,
     load_dbc,
     parse_trc_file,
+    send_can_frame,
 )
 from think_diag.commands._common import format_value, THINK_LOGO
 
@@ -103,6 +114,7 @@ RCM_IDS: set[int] = {
 }
 
 CDCM_IDS: set[int] = {
+    69,    # CDCM_PTC      (0x045) — PTC heater power, status, fan speed
     1032,  # CDCM_Status   (0x408) — operation state, outputs, temps
     1033,  # CDCM_Error    (0x409) — OC/SC faults, sensor errors
     1035,  # CDCM_ACStatus (0x40B) — AC system, inverter, heater
@@ -226,6 +238,16 @@ class ThinkDiagApp(App):
 
     /* ── button color groups ─────────────────────────── */
 
+    /* Amber — BMS status (fault check) */
+    #btn-bms-status {
+        background: #bb6622;
+        color: #1a1c24;
+    }
+    #btn-bms-status:hover {
+        background: #dd8833;
+        color: #1a1c24;
+    }
+
     /* Dark slate */
     #btn-conn, #btn-bms, #btn-perf, #btn-abs, #btn-cdcm {
         background: #3b4354;
@@ -264,16 +286,6 @@ class ThinkDiagApp(App):
     }
     #btn-status:hover {
         background: #7bc5ef;
-        color: #1a1c24;
-    }
-
-    /* Copper */
-    #btn-warn {
-        background: #cc8855;
-        color: #1a1c24;
-    }
-    #btn-warn:hover {
-        background: #dd9966;
         color: #1a1c24;
     }
 
@@ -344,6 +356,50 @@ class ThinkDiagApp(App):
         background: #2a3040;
     }
 
+    #bms-reset-banner {
+        background: #cc2222;
+        color: #ffffff;
+        text-style: bold;
+        text-align: center;
+        padding: 1 2;
+        margin-bottom: 0;
+        display: none;
+    }
+
+    #bms-reset-banner.visible {
+        display: block;
+    }
+
+    #btn-bms-reset {
+        width: 100%;
+        height: 3;
+        margin: 0 0 1 0;
+        background: #cc2222;
+        color: #ffffff;
+        text-style: bold;
+        border: none;
+        content-align: center middle;
+        display: none;
+    }
+
+    #btn-bms-reset.visible {
+        display: block;
+    }
+
+    #btn-bms-reset:hover {
+        background: #ee4422;
+        border: none;
+    }
+
+    #btn-bms-reset.success {
+        background: #228833;
+        display: block;
+    }
+
+    #btn-bms-reset.success:hover {
+        background: #33aa44;
+    }
+
     #welcome {
         color: #cc8855;
     }
@@ -375,6 +431,9 @@ class ThinkDiagApp(App):
         self._refresh_timer = None
         self._dashboard_row_keys: set[str] = set()
         self._col_value_key = None  # ColumnKey for "Value" in dashboard table
+        self._bms_status_col_status = None  # ColumnKey for BMS status view
+        self._bms_status_col_desc = None    # ColumnKey for BMS status view
+        self._bms_reset_pending = False     # True after sending 0x61E, waiting for 0x61F
         # Trace-file mode: parsed messages kept for the live-replay view.
         self._trc_messages: list[TrcMessage] = []
         self._trc_mode: bool = trc_path is not None
@@ -398,7 +457,7 @@ class ThinkDiagApp(App):
                 yield Button("LIVE DATA", id="btn-live")
                 yield Button("CAR STATUS", id="btn-status")
                 yield Button("ERRORS", id="btn-errors")
-                yield Button("WARNINGS", id="btn-warn")
+                yield Button("BMS STATUS", id="btn-bms-status")
                 yield Static("", classes="td-gap")
                 yield Button("BMS & EDL", id="btn-bms")
                 yield Button("PCU DATA", id="btn-pcu")
@@ -524,6 +583,13 @@ class ThinkDiagApp(App):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         btn = event.button.id
+
+        # The BMS reset button is handled without stopping the CAN reader,
+        # because we need the background reader to catch the 0x61F ack.
+        if btn == "btn-bms-reset":
+            self._send_bms_reset()
+            return
+
         self._stop_can()
 
         if btn == "btn-conn":
@@ -533,6 +599,8 @@ class ThinkDiagApp(App):
             await self._show_live()
         elif btn == "btn-errors":
             await self._show_table("errors", "Active Errors")
+        elif btn == "btn-bms-status":
+            await self._show_bms_status()
         elif btn == "btn-bms":
             await self._show_table("dashboard", "BMS & EDL Data", BMS_EDL_IDS)
         elif btn == "btn-pcu":
@@ -543,8 +611,6 @@ class ThinkDiagApp(App):
             )
         elif btn == "btn-perf":
             await self._show_table("dashboard", "Performance", PERFORMANCE_IDS)
-        elif btn == "btn-warn":
-            await self._show_table("warnings", "Warnings")
         elif btn == "btn-status":
             await self._show_table("dashboard", "Car Status", CAR_STATUS_IDS)
         elif btn == "btn-pas":
@@ -778,6 +844,16 @@ class ThinkDiagApp(App):
                 break
             if frame is None:
                 continue
+
+            # Check for BMS reset acknowledgement (0x61F).
+            if (
+                self._bms_reset_pending
+                and frame.arbitration_id == BMS_RESET_ACK_ID
+                and bytes(frame.data) == BMS_RESET_ACK_DATA
+            ):
+                self._bms_reset_pending = False
+                self.call_from_thread(self._on_bms_reset_ack)
+
             result = decode_message(self.db, frame.arbitration_id, frame.data)
             if result is None:
                 continue
@@ -846,6 +922,37 @@ class ThinkDiagApp(App):
                 if is_signal_faulted(sig, decoded[sig]):
                     table.add_row(name, sig, format_value(decoded[sig]))
                     count += 1
+
+        # BMS status codes from EDL_Data00 (0x610): non-zero means fault.
+        edl = snapshot.get(EDL_DATA00_ID)
+        if edl is not None:
+            _name, decoded = edl
+            contactor = decoded.get("BMS_Contactor_Conditions_Code")
+            if contactor is not None:
+                code = int(contactor)
+                if code != 0:
+                    desc = decode_contactor_code(code)
+                    table.add_row("EDL_Data00", "BMS_Contactor_Conditions_Code", f"{code} — {desc}")
+                    count += 1
+            err = decoded.get("BMS_Highest_Err_Reason")
+            if err is not None:
+                code = int(err)
+                if code != 0:
+                    desc = decode_err_reason(code)
+                    table.add_row("EDL_Data00", "BMS_Highest_Err_Reason", f"{code} — {desc}")
+                    count += 1
+
+        # CDCM_PTC PTC_FuelCutOff (0x045): "Normal operation" is OK, anything else is a fault.
+        cdcm_ptc = snapshot.get(0x045)
+        if cdcm_ptc is not None:
+            _name, decoded = cdcm_ptc
+            fuel_cutoff = decoded.get("PTC_FuelCutOff")
+            if fuel_cutoff is not None:
+                val_str = str(fuel_cutoff)
+                if val_str != "Normal operation":
+                    table.add_row("CDCM_PTC", "PTC_FuelCutOff", val_str)
+                    count += 1
+
         if count == 0:
             table.add_row("--", "No active errors detected", "--")
 
@@ -868,6 +975,165 @@ class ThinkDiagApp(App):
                     count += 1
         if count == 0:
             table.add_row("--", "No active warnings", "--")
+
+    # ── BMS status view ──────────────────────────────────────────────────
+
+    async def _show_bms_status(self) -> None:
+        self._active_view = "bms_status"
+        self._view_filter = {EDL_DATA00_ID}
+        content = await self._clear_content()
+
+        if not self._trc_mode and not self._ensure_bus():
+            await content.mount(
+                Static(
+                    "[bold red]No CANable device.[/] "
+                    "Connect a device and try again."
+                )
+            )
+            return
+
+        title = "BMS Status (EDL_Data00 — 0x610)"
+        if self._trc_mode:
+            title += "  [dim](trace)[/]"
+
+        await content.mount(
+            Static(f"[bold]{title}[/]\n", classes="view-title")
+        )
+        await content.mount(
+            Static("BMS Reset Required\nService Category Fault detected", id="bms-reset-banner")
+        )
+        await content.mount(
+            Button("RESET BMS", id="btn-bms-reset")
+        )
+        table = DataTable(id="data-table")
+        await content.mount(table)
+        _cols = table.add_columns("Signal", "Code", "Status", "Description")
+        self._col_value_key = _cols[1]  # update "Code" column in-place
+        self._bms_status_col_status = _cols[2]
+        self._bms_status_col_desc = _cols[3]
+        self._dashboard_row_keys = set()
+
+        if self._trc_mode:
+            self._refresh_bms_status()
+        else:
+            self._read_can_bg()
+            self._refresh_timer = self.set_interval(0.5, self._refresh_bms_status)
+
+    def _refresh_bms_status(self) -> None:
+        """Update the BMS status table from latest values."""
+        try:
+            table = self.query_one("#data-table", DataTable)
+        except Exception:
+            return
+
+        with self._lock:
+            snapshot = dict(self.latest_values)
+
+        edl = snapshot.get(EDL_DATA00_ID)
+        if edl is None:
+            if "no_data" not in self._dashboard_row_keys:
+                table.add_row("--", "--", "--", "No EDL_Data00 (0x610) received", key="no_data")
+                self._dashboard_row_keys.add("no_data")
+            return
+
+        # Remove placeholder if real data arrived.
+        if "no_data" in self._dashboard_row_keys:
+            table.remove_row("no_data")
+            self._dashboard_row_keys.discard("no_data")
+
+        _name, decoded = edl
+
+        contactor_val = decoded.get("BMS_Contactor_Conditions_Code")
+        err_val = decoded.get("BMS_Highest_Err_Reason")
+
+        contactor_code = int(contactor_val) if contactor_val is not None else None
+        err_code = int(err_val) if err_val is not None else None
+
+        # Toggle the reset banner and button based on service fault status.
+        service_fault = needs_bms_reset(contactor_code, err_code)
+        try:
+            banner = self.query_one("#bms-reset-banner", Static)
+            reset_btn = self.query_one("#btn-bms-reset", Button)
+            if service_fault:
+                banner.add_class("visible")
+                # Only show the button if it hasn't already succeeded.
+                if not reset_btn.has_class("success"):
+                    reset_btn.add_class("visible")
+            else:
+                banner.remove_class("visible")
+                reset_btn.remove_class("visible")
+                reset_btn.remove_class("success")
+        except Exception:
+            pass
+
+        rows: list[tuple[str, str, str, str, str]] = []
+
+        if contactor_code is not None:
+            desc = decode_contactor_code(contactor_code)
+            status = "[green]OK[/]" if contactor_code == 0 else "[red]FAULT[/]"
+            rows.append(("contactor", "Contactor Conditions", str(contactor_code), status, desc))
+
+        if err_code is not None:
+            desc = decode_err_reason(err_code)
+            status = "[green]OK[/]" if err_code == 0 else "[red]FAULT[/]"
+            rows.append(("err_reason", "Highest Error Reason", str(err_code), status, desc))
+
+        # Also show other EDL_Data00 signals for context.
+        for sig, val in sorted(decoded.items()):
+            if sig in ("BMS_Contactor_Conditions_Code", "BMS_Highest_Err_Reason"):
+                continue
+            rows.append((f"sig_{sig}", sig, format_value(val), "", ""))
+
+        for row_key, label, code_str, status_str, desc in rows:
+            if row_key in self._dashboard_row_keys:
+                table.update_cell(row_key, self._col_value_key, code_str)
+                table.update_cell(row_key, self._bms_status_col_status, status_str)
+                table.update_cell(row_key, self._bms_status_col_desc, desc)
+            else:
+                table.add_row(label, code_str, status_str, desc, key=row_key)
+                self._dashboard_row_keys.add(row_key)
+
+    def _send_bms_reset(self) -> None:
+        """Send the 0x61E reset command and update the button to show pending state."""
+        if self.bus is None or self._trc_mode:
+            return
+        try:
+            reset_btn = self.query_one("#btn-bms-reset", Button)
+            reset_btn.label = "SENDING RESET..."
+            reset_btn.disabled = True
+        except Exception:
+            pass
+
+        self._bms_reset_pending = True
+        try:
+            send_can_frame(self.bus, BMS_RESET_ID, BMS_RESET_DATA)
+        except Exception:
+            self._bms_reset_pending = False
+            try:
+                reset_btn = self.query_one("#btn-bms-reset", Button)
+                reset_btn.label = "RESET FAILED — TRY AGAIN"
+                reset_btn.disabled = False
+            except Exception:
+                pass
+
+    def _on_bms_reset_ack(self) -> None:
+        """Called from the CAN reader thread when 0x61F ack is received."""
+        try:
+            reset_btn = self.query_one("#btn-bms-reset", Button)
+            reset_btn.label = "RESET SUCCESSFUL"
+            reset_btn.disabled = True
+            reset_btn.remove_class("visible")
+            reset_btn.add_class("success")
+        except Exception:
+            pass
+
+        # Refresh the page after 5 seconds to show cleared status.
+        self.set_timer(5.0, self._refresh_after_bms_reset)
+
+    async def _refresh_after_bms_reset(self) -> None:
+        """Re-open the BMS status view to reflect cleared faults."""
+        if self._active_view == "bms_status":
+            await self._show_bms_status()
 
     # ── lifecycle ─────────────────────────────────────────────────────────
 

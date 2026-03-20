@@ -7,6 +7,11 @@ import pytest
 from typer.testing import CliRunner
 
 from think_diag.can import (
+    BMS_RESET_ACK_DATA,
+    BMS_RESET_ACK_ID,
+    BMS_RESET_DATA,
+    BMS_RESET_ID,
+    BinarySerialBus,
     CANABLE_USB_PID,
     CANABLE_USB_VID,
     CANABLE_USB_VID_PID,
@@ -18,6 +23,7 @@ from think_diag.can import (
     parse_filter_ids,
     parse_trc_line,
     parse_trc_file,
+    send_can_frame,
 )
 from think_diag.cli import app
 
@@ -188,3 +194,40 @@ class TestCliCommands:
         result = runner.invoke(app, ["list-signals", "0x301"])
         # May or may not find the message depending on the DBC content
         assert result.exit_code in (0, 1)
+
+
+# ── BMS reset constants & send ─────────────────────────────────────────
+
+class TestBmsResetConstants:
+    def test_reset_ids(self):
+        assert BMS_RESET_ID == 0x61E
+        assert BMS_RESET_ACK_ID == 0x61F
+
+    def test_reset_data(self):
+        assert BMS_RESET_DATA == bytes([0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+    def test_ack_data(self):
+        assert BMS_RESET_ACK_DATA == bytes([0x04, 0x11, 0xAA, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+    def test_binary_bus_send_builds_correct_frame(self):
+        """BinarySerialBus.send should produce the correct AA…55 frame."""
+        mock_serial = MagicMock()
+        with patch("serial.Serial", return_value=mock_serial):
+            bus = BinarySerialBus("/dev/null")
+        bus.send(0x61E, bytes([0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+        written = mock_serial.write.call_args[0][0]
+        assert written[0] == 0xAA         # start
+        assert written[1] & 0x0F == 8     # DLC
+        assert written[2] == 0x1E         # ID low byte
+        assert written[3] == 0x06         # ID high byte
+        assert written[-1] == 0x55        # end
+        assert written[4:12] == bytes([0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+    def test_send_can_frame_slcan(self):
+        """send_can_frame with a python-can bus should call bus.send()."""
+        mock_bus = MagicMock()
+        send_can_frame(mock_bus, 0x61E, BMS_RESET_DATA)
+        mock_bus.send.assert_called_once()
+        msg = mock_bus.send.call_args[0][0]
+        assert msg.arbitration_id == 0x61E
+        assert msg.data == BMS_RESET_DATA

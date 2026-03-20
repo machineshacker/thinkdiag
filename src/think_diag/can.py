@@ -374,8 +374,43 @@ class BinarySerialBus:
             if frame is not None:
                 yield frame
 
+    def send(self, arbitration_id: int, data: bytes) -> None:
+        """Send a CAN frame using the binary serial protocol."""
+        dlc = len(data)
+        frame = bytearray()
+        frame.append(self._START)
+        frame.append(0xC0 | dlc)
+        frame.append(arbitration_id & 0xFF)
+        frame.append((arbitration_id >> 8) & 0xFF)
+        frame.extend(data)
+        frame.append(self._END)
+        self._ser.write(bytes(frame))
+
     def shutdown(self) -> None:
         self._ser.close()
+
+
+# ---------------------------------------------------------------------------
+# BMS reset command  (0x61E / 0x61F)
+# ---------------------------------------------------------------------------
+
+# Clear service fault codes: send to 0x61E
+BMS_RESET_ID = 0x61E
+BMS_RESET_DATA = bytes([0x04, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+# Expected acknowledgement from BMS on 0x61F
+BMS_RESET_ACK_ID = 0x61F
+BMS_RESET_ACK_DATA = bytes([0x04, 0x11, 0xAA, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+
+def send_can_frame(bus: "BinarySerialBus | can.BusABC", arbitration_id: int, data: bytes) -> None:
+    """Send a CAN frame on the bus, handling both bus types."""
+    if isinstance(bus, BinarySerialBus):
+        bus.send(arbitration_id, data)
+    else:
+        import can
+        msg = can.Message(arbitration_id=arbitration_id, data=data, is_extended_id=False)
+        bus.send(msg)
 
 
 def detect_bus_protocol(port: str, tty_baudrate: int) -> str:
