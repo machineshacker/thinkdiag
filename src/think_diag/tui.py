@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import re
 import time
 from collections import deque
 from pathlib import Path
@@ -87,6 +89,73 @@ PERFORMANCE_IDS: set[int] = {
     770,  # BMS_System_Data_1 (0x302) — max discharge current
     611,  # PCU_Information_0 (0x263) — vehicle speed, SLI voltage, temps
 }
+
+# Frames the Performance graph records and plots. Only frames carrying the
+# six gauge metrics are needed; 0x302 has no gauge signal.
+PERFORMANCE_GRAPH_IDS: set[int] = {
+    769,  # BMS_System_Data_0 — sys_voltage, sys_current, sys_tempMean, sys_dod
+    611,  # PCU_Information_0 — SLI_AmbientTemperature, VehicleSpeed
+}
+
+# Power reserve gauge: 100% reserve at 0 A drawn, 0% at this many amps drawn.
+POWER_RESERVE_MAX_AMPS: float = 73.5
+
+# Performance dashboard gauges. Each entry drives one analog-style gauge.
+# kind="reserve" computes a 0–100% reserve from sys_current via
+# POWER_RESERVE_MAX_AMPS; kind="invert" maps a 0–100 input to a
+# 100→0 sweep (DOD shown as State of Charge style).
+PERFORMANCE_GAUGE_CONFIG: list[dict] = [
+    {
+        "label": "PACK VOLTAGE",
+        "frame_id": 769,
+        "signal": "sys_voltage",
+        "vmin": 240.0,
+        "vmax": 405.0,
+        "unit": "V",
+    },
+    {
+        "label": "POWER RESERVE",
+        "frame_id": 769,
+        "signal": "sys_current",
+        "vmin": 0.0,
+        "vmax": 100.0,
+        "unit": "%",
+        "kind": "reserve",
+        "raw_unit": "A",
+    },
+    {
+        "label": "AMBIENT TEMP",
+        "frame_id": 611,
+        "signal": "SLI_AmbientTemperature",
+        "vmin": -10.0,
+        "vmax": 50.0,
+        "unit": "°C",
+    },
+    {
+        "label": "PACK TEMP",
+        "frame_id": 769,
+        "signal": "sys_tempMean",
+        "vmin": -10.0,
+        "vmax": 50.0,
+        "unit": "°C",
+    },
+    {
+        "label": "DEPTH OF DISCHARGE",
+        "frame_id": 769,
+        "signal": "sys_dod",
+        "vmin": 100.0,
+        "vmax": 0.0,
+        "unit": "%",
+    },
+    {
+        "label": "VEHICLE SPEED",
+        "frame_id": 611,
+        "signal": "VehicleSpeed",
+        "vmin": 0.0,
+        "vmax": 140.0,
+        "unit": "kph",
+    },
+]
 
 CAR_STATUS_IDS: set[int] = {
     1088,  # VCU_Status        (0x440) — SW version, TPMS button, PTC ready
@@ -488,6 +557,98 @@ class ThinkDiagApp(App):
         color: #ccddef;
         padding: 1 0;
     }
+
+    /* ── Performance view (gauges / table / graph) ──────────────── */
+
+    .perf-row {
+        height: 1;
+        margin-bottom: 1;
+    }
+
+    .perf-row-label {
+        width: 16;
+        height: 1;
+        color: #cc8855;
+        content-align: left middle;
+    }
+
+    .perf-mode-btn {
+        width: auto;
+        min-width: 10;
+        height: 1;
+        margin: 0 1 0 0;
+        padding: 0 2;
+        border: none;
+        background: #475466;
+        color: #aabbcc;
+        text-style: bold;
+    }
+    .perf-mode-btn:hover {
+        background: #576678;
+        color: #ccddef;
+        border: none;
+    }
+    .perf-mode-btn:focus {
+        border: none;
+        text-style: bold underline;
+    }
+    .perf-mode-btn.-on {
+        background: #5bb4e5;
+        color: #1a1c24;
+    }
+    .perf-mode-btn.-on:hover {
+        background: #7bc5ef;
+        color: #1a1c24;
+    }
+
+    .perf-btn {
+        width: auto;
+        min-width: 6;
+        height: 1;
+        margin: 0 1 0 0;
+        padding: 0 1;
+        border: none;
+        background: #3b4354;
+        color: #aabbcc;
+    }
+    .perf-btn:hover {
+        background: #4e5d73;
+        color: #ccddef;
+        border: none;
+    }
+    .perf-btn:focus {
+        border: none;
+        text-style: bold underline;
+    }
+    .perf-btn.-on {
+        background: #5bb4e5;
+        color: #1a1c24;
+    }
+    .perf-btn.-on:hover {
+        background: #7bc5ef;
+        color: #1a1c24;
+    }
+
+    #perf-signals {
+        height: auto;
+        max-height: 8;
+        overflow-y: auto;
+        margin-bottom: 1;
+    }
+
+    #perf-gauges {
+        height: 1fr;
+        background: #0a0a14;
+        color: #ccddef;
+        padding: 1 0;
+    }
+
+    #perf-chart {
+        height: 1fr;
+        background: #0a0a14;
+        color: #ccddef;
+        padding: 1 0;
+    }
     """
 
     BINDINGS = [
@@ -532,6 +693,14 @@ class ThinkDiagApp(App):
         self._graph_signals: set[str] = set()
         # Stable order: button "cg-sig-{idx}" maps to _graphable[idx].
         self._graphable: list[tuple[int, str, str]] = []
+        # Performance view: "gauges" (default), "table", or "graph".
+        self._perf_view_mode: str = "gauges"
+        # Per-view graph state — mirrors charge/discharge but scoped to the
+        # six performance gauge signals so user selections don't bleed
+        # between views.
+        self._perf_graph_signals: set[str] = set()
+        self._perf_graph_window_s: float = 60.0
+        self._perf_graphable: list[tuple[int, str, str]] = []
 
     def compose(self) -> ComposeResult:
         # Top frame: full-width bar + elbow connecting to sidebar
@@ -738,6 +907,48 @@ class ThinkDiagApp(App):
                 self._refresh_charge_discharge()
             return
 
+        # Performance view sub-controls — keep the CAN reader running so
+        # changing modes/window/signals doesn't drop frames.
+        if btn and btn.startswith("perf-mode-"):
+            mode = btn.removeprefix("perf-mode-")
+            if mode in ("gauges", "table", "graph"):
+                self._perf_view_mode = mode
+                await self._show_performance()
+            return
+        if btn and btn.startswith("perf-win-"):
+            try:
+                secs = int(btn.removeprefix("perf-win-"))
+            except ValueError:
+                return
+            self._perf_graph_window_s = float(secs)
+            for s in (30, 60, 300, 900, 1800, 3600, 10800, 21600):
+                try:
+                    b = self.query_one(f"#perf-win-{s}", Button)
+                    if s == secs:
+                        b.add_class("-on")
+                    else:
+                        b.remove_class("-on")
+                except Exception:
+                    pass
+            self._refresh_performance()
+            return
+        if btn and btn.startswith("perf-sig-"):
+            try:
+                idx = int(btn.removeprefix("perf-sig-"))
+            except ValueError:
+                return
+            if 0 <= idx < len(self._perf_graphable):
+                fid, sig_name, _ = self._perf_graphable[idx]
+                key = f"{fid}:{sig_name}"
+                if key in self._perf_graph_signals:
+                    self._perf_graph_signals.discard(key)
+                    event.button.remove_class("-on")
+                else:
+                    self._perf_graph_signals.add(key)
+                    event.button.add_class("-on")
+                self._refresh_performance()
+            return
+
         self._stop_can()
 
         if btn == "btn-conn":
@@ -756,7 +967,7 @@ class ThinkDiagApp(App):
         elif btn == "btn-charge":
             await self._show_charge_discharge()
         elif btn == "btn-perf":
-            await self._show_table("dashboard", "Performance", PERFORMANCE_IDS)
+            await self._show_performance()
         elif btn == "btn-status":
             await self._show_table("dashboard", "Car Status", CAR_STATUS_IDS)
         elif btn == "btn-pas":
@@ -1203,8 +1414,11 @@ class ThinkDiagApp(App):
 
     # ── Charge / Discharge view (table + graph) ──────────────────────────
 
-    def _build_graphable_signals(self) -> list[tuple[int, str, str]]:
-        """Enumerate numeric, scalar signals from CHARGE_DISCHARGE_IDS.
+    def _build_graphable_signals(
+        self,
+        frame_ids: set[int],
+    ) -> list[tuple[int, str, str]]:
+        """Enumerate numeric, scalar signals from the given frame IDs.
 
         Returns a list of (frame_id, signal_name, unit) sorted by frame ID and
         DBC signal order. Enums (signals with choices) and single-bit booleans
@@ -1213,7 +1427,7 @@ class ThinkDiagApp(App):
         out: list[tuple[int, str, str]] = []
         if self.db is None:
             return out
-        for fid in sorted(CHARGE_DISCHARGE_GRAPH_IDS):
+        for fid in sorted(frame_ids):
             try:
                 msg = self.db.get_message_by_frame_id(fid)
             except KeyError:
@@ -1229,10 +1443,11 @@ class ThinkDiagApp(App):
     def _record_history(
         self,
         snapshot: dict[int, tuple[str, dict[str, object]]],
+        frame_ids: set[int],
     ) -> None:
         """Append one sample per graphable signal to its history deque."""
         ts = time.monotonic()
-        for fid in CHARGE_DISCHARGE_GRAPH_IDS:
+        for fid in frame_ids:
             entry = snapshot.get(fid)
             if entry is None:
                 continue
@@ -1249,15 +1464,26 @@ class ThinkDiagApp(App):
                 if not hist or hist[-1][0] < ts - 0.25:
                     hist.append((ts, float(val)))
 
-    def _populate_history_from_trc(self) -> None:
+    def _populate_history_from_trc(self, frame_ids: set[int]) -> None:
         """Pre-fill history from a parsed trace file (uses trc timestamps).
 
         Loads every sample for the entire trace — no maxlen cap, so long
         drive-cycle files keep all their data and can be viewed at any window.
+        Existing history for other frame IDs is preserved so multiple graph
+        views (charge/discharge, performance) can coexist.
         """
-        self._graph_history.clear()
+        # Drop only the keys we're about to repopulate so other views' history
+        # survives a re-entry into this view.
+        for key in list(self._graph_history):
+            try:
+                fid = int(key.split(":", 1)[0])
+            except ValueError:
+                continue
+            if fid in frame_ids:
+                del self._graph_history[key]
+
         for msg in self._trc_messages:
-            if msg.can_id not in CHARGE_DISCHARGE_GRAPH_IDS:
+            if msg.can_id not in frame_ids:
                 continue
             result = decode_message(self.db, msg.can_id, msg.data)
             if result is None:
@@ -1274,8 +1500,8 @@ class ThinkDiagApp(App):
                     self._graph_history[key] = hist
                 hist.append((ts, float(val)))
 
-    def _format_window(self) -> str:
-        s = self._graph_window_s
+    def _format_window(self, window_s: float | None = None) -> str:
+        s = self._graph_window_s if window_s is None else window_s
         if s < 60:
             return f"{int(s)}s"
         if s < 3600:
@@ -1296,14 +1522,21 @@ class ThinkDiagApp(App):
         "#aabbcc",  # blue-gray
     )
 
-    def _render_chart(self) -> str:
+    def _render_chart(
+        self,
+        graphable: list[tuple[int, str, str]],
+        selected_signals: set[str],
+        window_s: float,
+        *,
+        title: str = "POWER STATUS",
+    ) -> str:
         """Render an LCARS-style multi-signal time-series chart.
 
         Each selected signal is normalized to its own min/max and plotted as a
         connected line in its own color on a shared grid. The legend on the
         right shows the current value and absolute range per signal.
         """
-        if not self._graph_signals:
+        if not selected_signals:
             return (
                 "[dim]No signals selected. "
                 "Click a signal button above to plot it.[/]"
@@ -1314,7 +1547,7 @@ class ThinkDiagApp(App):
         else:
             now = time.monotonic()
 
-        window = self._graph_window_s
+        window = window_s
         W = self._CHART_WIDTH
         H = self._CHART_HEIGHT
         FRAME = self._CHART_FRAME
@@ -1322,14 +1555,14 @@ class ThinkDiagApp(App):
         AXIS = self._CHART_AXIS
         PALETTE = self._CHART_PALETTE
 
-        # Preserve _graphable order for stable signal->color mapping.
+        # Preserve graphable order for stable signal->color mapping.
         selected: list[tuple[int, str, str]] = [
             (fid, sig, unit)
-            for fid, sig, unit in self._graphable
-            if f"{fid}:{sig}" in self._graph_signals
+            for fid, sig, unit in graphable
+            if f"{fid}:{sig}" in selected_signals
         ]
         seen = {f"{fid}:{sig}" for fid, sig, _ in selected}
-        for key in sorted(self._graph_signals - seen):
+        for key in sorted(selected_signals - seen):
             fid_str, sig = key.split(":", 1)
             fid = int(fid_str)
             selected.append((fid, sig, self._signal_unit(fid, sig)))
@@ -1494,15 +1727,15 @@ class ThinkDiagApp(App):
                 legend.append("   [dim]no data[/]")
             legend.append("")
         legend.append(f"[bold {FRAME}]WINDOW[/]")
-        legend.append(f"   [bold]{self._format_window()}[/]")
+        legend.append(f"   [bold]{self._format_window(window)}[/]")
 
         # Compose.
         out: list[str] = []
         left_pad = " " * LEFT_W
         bar_w = LEFT_W + W + 2 + RIGHT_W
-        title = " POWER STATUS"
+        bar_title = f" {title}"
         out.append(
-            f"[bold #1a1c24 on {FRAME}]{title:<{bar_w}}[/]"
+            f"[bold #1a1c24 on {FRAME}]{bar_title:<{bar_w}}[/]"
         )
         out.append("")
 
@@ -1571,7 +1804,7 @@ class ThinkDiagApp(App):
         out.append(f"{left_pad}[{FRAME}]╰{'─' * W}╯[/]")
 
         # X-axis time labels: -window, -half, now (positioned within W+2).
-        win_label = f"-{self._format_window()}"
+        win_label = f"-{self._format_window(window)}"
         half = window / 2
         if half < 60:
             half_label = f"-{int(half)}s"
@@ -1596,6 +1829,358 @@ class ThinkDiagApp(App):
 
         return "\n".join(out)
 
+    # ── Performance gauges ───────────────────────────────────────────────
+
+    _GAUGE_W = 27         # gauge card width in cells
+    _GAUGE_H = 9          # arc body rows (excluding title and value rows)
+    _GAUGE_CX = 13        # pivot column (0-indexed within W)
+    _GAUGE_RX = 10.0      # horizontal radius
+    _GAUGE_RY = 6.0       # vertical radius (smaller because rows are taller)
+    _GAUGE_FRAME = "#cc8855"
+    _GAUGE_DIM = "#3b4354"
+    _GAUGE_PALETTE = (
+        "#ffcc44",  # amber
+        "#5bb4e5",  # cyan
+        "#ee6644",  # red-orange
+        "#88cc66",  # green
+        "#cc88cc",  # magenta
+        "#aabbcc",  # blue-gray
+    )
+
+    @staticmethod
+    def _visible_len(s: str) -> int:
+        """Visible width of a Rich-markup string."""
+        return len(re.sub(r"\[/?[^\]]*\]", "", s))
+
+    @classmethod
+    def _center_visible(cls, s: str, width: int) -> str:
+        """Center a Rich-markup string within `width` visible columns."""
+        visible = cls._visible_len(s)
+        pad = max(0, width - visible)
+        left = pad // 2
+        right = pad - left
+        return f"{' ' * left}{s}{' ' * right}"
+
+    @staticmethod
+    def _format_tick(val: float) -> str:
+        """Compact integer label for a gauge tick value.
+
+        Tick positions don't have to land on round numbers, but the eye
+        reads the needle's position relative to the nearest tick, not the
+        precise label — so we always round to integer to keep cards tight.
+        """
+        return f"{int(round(val))}"
+
+    def _render_gauge(
+        self,
+        label: str,
+        value: float | None,
+        vmin: float,
+        vmax: float,
+        unit: str,
+        *,
+        secondary: str = "",
+        color: str = "#ffcc44",
+    ) -> list[str]:
+        """Render one half-circle analog gauge.
+
+        Returns a list of Rich-markup lines. Every line has visible width
+        `_GAUGE_W` so cards can be tiled side-by-side. The needle position
+        is interpolated between vmin (left, 180°) and vmax (right, 0°);
+        passing vmin > vmax produces a reversed scale automatically.
+        """
+        W = self._GAUGE_W
+        H = self._GAUGE_H
+        cx = self._GAUGE_CX
+        cy = H - 1
+        Rx = self._GAUGE_RX
+        Ry = self._GAUGE_RY
+        FRAME = self._GAUGE_FRAME
+        DIM = self._GAUGE_DIM
+
+        grid: list[list[tuple[str, str | None]]] = [
+            [(" ", None) for _ in range(W)] for _ in range(H)
+        ]
+
+        def put(row: int, col: int, ch: str, c: str | None) -> None:
+            if 0 <= row < H and 0 <= col < W:
+                grid[row][col] = (ch, c)
+
+        def put_string(row: int, col: int, txt: str, c: str | None) -> None:
+            for i, ch in enumerate(txt):
+                put(row, col + i, ch, c)
+
+        # 1. Background arc — dim dotted curve at r_frac=1.0.
+        SAMPLES = 360
+        arc_cells: set[tuple[int, int]] = set()
+        for s in range(SAMPLES):
+            t = math.pi * s / (SAMPLES - 1)
+            col_f = cx - Rx * math.cos(t)
+            row_f = cy - Ry * math.sin(t)
+            arc_cells.add((int(round(row_f)), int(round(col_f))))
+        for ri, ci in arc_cells:
+            put(ri, ci, "·", DIM)
+
+        # 2. Tick marks: 5 majors, 4 minors between them.
+        NUM_MAJOR = 5
+        major_angles: list[float] = []
+        for i in range(NUM_MAJOR):
+            f = i / (NUM_MAJOR - 1)
+            t = math.pi * f
+            major_angles.append(t)
+            for r_step in range(4):
+                r_frac = 0.86 + r_step * 0.045
+                col_f = cx - Rx * r_frac * math.cos(t)
+                row_f = cy - Ry * r_frac * math.sin(t)
+                put(int(round(row_f)), int(round(col_f)), "·", FRAME)
+        for i in range(NUM_MAJOR - 1):
+            f = (i + 0.5) / (NUM_MAJOR - 1)
+            t = math.pi * f
+            for r_step in range(2):
+                r_frac = 0.92 + r_step * 0.04
+                col_f = cx - Rx * r_frac * math.cos(t)
+                row_f = cy - Ry * r_frac * math.sin(t)
+                put(int(round(row_f)), int(round(col_f)), "·", DIM)
+
+        # 3. Numeric labels just outside the arc, color-matched to frame.
+        for i, t in enumerate(major_angles):
+            f = i / (NUM_MAJOR - 1)
+            val = vmin + f * (vmax - vmin)
+            txt = self._format_tick(val)
+            r_frac = 1.18
+            col_c = cx - Rx * r_frac * math.cos(t)
+            row_c = cy - Ry * r_frac * math.sin(t)
+            start_col = int(round(col_c - (len(txt) - 1) / 2))
+            row = int(round(row_c))
+            put_string(row, start_col, txt, FRAME)
+
+        # 4. Needle from pivot outward, plus pivot dot.
+        # Cover r_frac from 0 → 0.82 so the line stays connected to the pivot
+        # even at near-horizontal angles where one row spans many columns.
+        # The pivot is drawn last so it overwrites the inner end of the line.
+        if value is not None and vmax != vmin:
+            frac = (value - vmin) / (vmax - vmin)
+            f_clamped = max(0.0, min(1.0, frac))
+            t = math.pi * f_clamped
+            for s in range(80):
+                r_frac = (s / 79) * 0.82
+                col_f = cx - Rx * r_frac * math.cos(t)
+                row_f = cy - Ry * r_frac * math.sin(t)
+                put(int(round(row_f)), int(round(col_f)), "▪", color)
+            put(cy, cx, "●", color)
+        else:
+            put(cy, cx, "○", DIM)
+
+        # 5. Compose body, then title and digital readout above/below.
+        body: list[str] = []
+        for row in range(H):
+            parts: list[str] = []
+            for col in range(W):
+                ch, c = grid[row][col]
+                if c:
+                    parts.append(f"[{c}]{ch}[/]")
+                else:
+                    parts.append(ch)
+            body.append("".join(parts))
+
+        title = self._center_visible(f"[bold {FRAME}]{label}[/]", W)
+        if value is not None:
+            val_line = self._center_visible(
+                f"[bold {color}]{value:>7.2f}[/] [dim {color}]{unit}[/]", W
+            )
+        else:
+            val_line = self._center_visible(
+                f"[dim]--[/] [dim]{unit}[/]", W
+            )
+        if secondary:
+            sec_line = self._center_visible(f"[dim]{secondary}[/]", W)
+        else:
+            sec_line = " " * W
+
+        return [title, *body, val_line, sec_line]
+
+    def _render_performance_gauges(
+        self,
+        snapshot: dict[int, tuple[str, dict[str, object]]],
+    ) -> str:
+        """Render all performance gauges as a 3x2 tiled grid."""
+        GAP = "  "
+        PALETTE = self._GAUGE_PALETTE
+        W = self._GAUGE_W
+
+        cards: list[list[str]] = []
+        for i, cfg in enumerate(PERFORMANCE_GAUGE_CONFIG):
+            color = PALETTE[i % len(PALETTE)]
+            raw_val: float | None = None
+            entry = snapshot.get(cfg["frame_id"])
+            if entry is not None:
+                _name, decoded = entry
+                v = decoded.get(cfg["signal"])
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    raw_val = float(v)
+
+            secondary = ""
+            kind = cfg.get("kind")
+            if kind == "reserve":
+                if raw_val is None:
+                    gauge_val: float | None = None
+                else:
+                    drawn = max(0.0, raw_val)
+                    reserve = 100.0 * (1.0 - drawn / POWER_RESERVE_MAX_AMPS)
+                    gauge_val = max(0.0, min(100.0, reserve))
+                    secondary = f"{raw_val:>6.1f} {cfg.get('raw_unit', '')}"
+            else:
+                gauge_val = raw_val
+
+            cards.append(
+                self._render_gauge(
+                    cfg["label"], gauge_val,
+                    cfg["vmin"], cfg["vmax"], cfg["unit"],
+                    secondary=secondary, color=color,
+                )
+            )
+
+        rendered_rows: list[str] = []
+        PER_ROW = 3
+        for row_start in range(0, len(cards), PER_ROW):
+            row_cards = cards[row_start:row_start + PER_ROW]
+            n_lines = max(len(c) for c in row_cards)
+            for line_idx in range(n_lines):
+                parts: list[str] = []
+                for card in row_cards:
+                    if line_idx < len(card):
+                        parts.append(card[line_idx])
+                    else:
+                        parts.append(" " * W)
+                rendered_rows.append(GAP.join(parts))
+            rendered_rows.append("")
+
+        return "\n".join(rendered_rows)
+
+    def _build_perf_graphable(self) -> list[tuple[int, str, str]]:
+        """Performance graph signals — exactly the six gauge metrics."""
+        out: list[tuple[int, str, str]] = []
+        for cfg in PERFORMANCE_GAUGE_CONFIG:
+            fid = cfg["frame_id"]
+            sig = cfg["signal"]
+            unit = self._signal_unit(fid, sig)
+            out.append((fid, sig, unit))
+        return out
+
+    async def _show_performance(self) -> None:
+        """Performance view: analog gauges, data table, or live graph."""
+        self._active_view = "performance"
+        self._view_filter = PERFORMANCE_IDS
+        content = await self._clear_content()
+
+        if not self._trc_mode and not self._ensure_bus():
+            await content.mount(
+                Static(
+                    "[bold red]No CANable device.[/] "
+                    "Connect a device and try again."
+                )
+            )
+            return
+
+        title = "Performance"
+        if self._trc_mode:
+            title += "  [dim](trace)[/]"
+        await content.mount(Static(f"[bold]{title}[/]\n", classes="view-title"))
+
+        # Three-button mode switcher; the active mode wears the -on class.
+        mode_buttons = [
+            Static("Mode:", classes="perf-row-label"),
+        ]
+        for mode_id, mode_label in (
+            ("gauges", "GAUGES"),
+            ("table", "TABLE"),
+            ("graph", "GRAPH"),
+        ):
+            cls = (
+                "perf-mode-btn -on"
+                if self._perf_view_mode == mode_id
+                else "perf-mode-btn"
+            )
+            mode_buttons.append(
+                Button(mode_label, id=f"perf-mode-{mode_id}", classes=cls)
+            )
+        await content.mount(Horizontal(*mode_buttons, classes="perf-row"))
+
+        if self._perf_view_mode == "gauges":
+            await content.mount(Static(id="perf-gauges", markup=True))
+        elif self._perf_view_mode == "graph":
+            self._perf_graphable = self._build_perf_graphable()
+            if not self._perf_graph_signals and self._perf_graphable:
+                # Default selection: voltage and the (raw) current signal.
+                for target in ("sys_voltage", "sys_current"):
+                    for fid, sig_name, _ in self._perf_graphable:
+                        if sig_name == target:
+                            self._perf_graph_signals.add(f"{fid}:{sig_name}")
+                            break
+            await self._mount_graph_controls(
+                content,
+                self._perf_graphable,
+                self._perf_graph_signals,
+                self._perf_graph_window_s,
+                prefix="perf",
+            )
+            await content.mount(Static(id="perf-chart", markup=True))
+        else:
+            table = DataTable(id="data-table")
+            await content.mount(table)
+            cols = table.add_columns("Message", "Signal", "Value", "Unit")
+            self._col_value_key = cols[2]
+            self._dashboard_row_keys = set()
+
+        if self._trc_mode:
+            if self._perf_view_mode == "graph":
+                self._populate_history_from_trc(PERFORMANCE_GRAPH_IDS)
+            self._refresh_performance()
+            self._refresh_timer = self.set_interval(
+                0.5, self._refresh_performance
+            )
+        else:
+            self._read_can_bg()
+            self._refresh_timer = self.set_interval(
+                0.5, self._refresh_performance
+            )
+
+    def _refresh_performance(self) -> None:
+        """Periodic callback: update gauges, table, or live graph."""
+        with self._lock:
+            snapshot = dict(self.latest_values)
+
+        # Always record perf-frame history while the view is open so the
+        # graph has data ready as soon as the user switches to it.
+        if not self._trc_mode:
+            self._record_history(snapshot, PERFORMANCE_GRAPH_IDS)
+
+        if self._perf_view_mode == "gauges":
+            try:
+                widget = self.query_one("#perf-gauges", Static)
+                widget.update(self._render_performance_gauges(snapshot))
+            except Exception:
+                pass
+        elif self._perf_view_mode == "graph":
+            try:
+                chart = self.query_one("#perf-chart", Static)
+                chart.update(
+                    self._render_chart(
+                        self._perf_graphable,
+                        self._perf_graph_signals,
+                        self._perf_graph_window_s,
+                        title="PERFORMANCE",
+                    )
+                )
+            except Exception:
+                pass
+        else:
+            try:
+                table = self.query_one("#data-table", DataTable)
+                self._fill_dashboard(table, snapshot)
+            except Exception:
+                pass
+
     async def _show_charge_discharge(self) -> None:
         """Charge/Discharge view: data table or live multi-signal graph."""
         self._active_view = "charge_discharge"
@@ -1611,7 +2196,7 @@ class ThinkDiagApp(App):
             )
             return
 
-        self._graphable = self._build_graphable_signals()
+        self._graphable = self._build_graphable_signals(CHARGE_DISCHARGE_GRAPH_IDS)
         if not self._graph_signals and self._graphable:
             # Default selection: voltage + current (best proxy for power).
             for target in ("voltage", "current"):
@@ -1632,7 +2217,13 @@ class ThinkDiagApp(App):
         await content.mount(Button(toggle_label, id="cg-toggle"))
 
         if self._graph_mode:
-            await self._mount_graph_controls(content)
+            await self._mount_graph_controls(
+                content,
+                self._graphable,
+                self._graph_signals,
+                self._graph_window_s,
+                prefix="cg",
+            )
             await content.mount(Static(id="cg-chart", markup=True))
         else:
             table = DataTable(id="data-table")
@@ -1642,8 +2233,10 @@ class ThinkDiagApp(App):
             self._dashboard_row_keys = set()
 
         if self._trc_mode:
-            if self._graph_mode and not self._graph_history:
-                self._populate_history_from_trc()
+            if self._graph_mode:
+                # Repopulate so a fresh trace load gets samples even if other
+                # views had already populated unrelated frame IDs.
+                self._populate_history_from_trc(CHARGE_DISCHARGE_GRAPH_IDS)
             self._refresh_charge_discharge()
             # Keep the chart re-rendering on a timer so any state change
             # (signal toggle, window change) shows up promptly and the view
@@ -1657,9 +2250,22 @@ class ThinkDiagApp(App):
                 0.5, self._refresh_charge_discharge
             )
 
-    async def _mount_graph_controls(self, content: Vertical) -> None:
-        """Mount time-window buttons and one toggle button per graphable signal."""
-        win_children: list = [Static("Window:", classes="cg-row-label")]
+    async def _mount_graph_controls(
+        self,
+        content: Vertical,
+        graphable: list[tuple[int, str, str]],
+        selected: set[str],
+        window_s: float,
+        *,
+        prefix: str,
+    ) -> None:
+        """Mount window-buttons and one toggle button per graphable signal.
+
+        `prefix` is "cg" (charge/discharge) or "perf" (performance) — it
+        scopes the button IDs and CSS classes so each view's controls are
+        independently targetable in the dispatch handler.
+        """
+        win_children: list = [Static("Window:", classes=f"{prefix}-row-label")]
         for label, secs in (
             ("30s", 30),
             ("1m", 60),
@@ -1670,17 +2276,17 @@ class ThinkDiagApp(App):
             ("3h", 10800),
             ("6h", 21600),
         ):
-            cls = "cg-btn -on" if self._graph_window_s == secs else "cg-btn"
-            win_children.append(Button(label, id=f"cg-win-{secs}", classes=cls))
-        await content.mount(Horizontal(*win_children, classes="cg-row"))
+            cls = f"{prefix}-btn -on" if window_s == secs else f"{prefix}-btn"
+            win_children.append(Button(label, id=f"{prefix}-win-{secs}", classes=cls))
+        await content.mount(Horizontal(*win_children, classes=f"{prefix}-row"))
 
-        signals_box = Vertical(id="cg-signals")
+        signals_box = Vertical(id=f"{prefix}-signals")
         await content.mount(signals_box)
 
         # Group signals by frame ID, one row per group, multiple buttons per row.
         # Long messages may exceed the row width; the parent container scrolls.
         by_fid: dict[int, list[tuple[int, str, str]]] = {}
-        for idx, (fid, sig_name, unit) in enumerate(self._graphable):
+        for idx, (fid, sig_name, unit) in enumerate(graphable):
             by_fid.setdefault(fid, []).append((idx, sig_name, unit))
 
         for fid in sorted(by_fid):
@@ -1689,15 +2295,15 @@ class ThinkDiagApp(App):
             except (KeyError, AttributeError):
                 msg_name = f"0x{fid:X}"
             row_children: list = [
-                Static(f"{msg_name[:14]}:", classes="cg-row-label")
+                Static(f"{msg_name[:14]}:", classes=f"{prefix}-row-label")
             ]
             for idx, sig_name, _unit in by_fid[fid]:
                 key = f"{fid}:{sig_name}"
-                cls = "cg-btn -on" if key in self._graph_signals else "cg-btn"
+                cls = f"{prefix}-btn -on" if key in selected else f"{prefix}-btn"
                 row_children.append(
-                    Button(sig_name[:18], id=f"cg-sig-{idx}", classes=cls)
+                    Button(sig_name[:18], id=f"{prefix}-sig-{idx}", classes=cls)
                 )
-            await signals_box.mount(Horizontal(*row_children, classes="cg-row"))
+            await signals_box.mount(Horizontal(*row_children, classes=f"{prefix}-row"))
 
     def _refresh_charge_discharge(self) -> None:
         """Periodic callback: record history then update table or chart."""
@@ -1705,12 +2311,18 @@ class ThinkDiagApp(App):
             snapshot = dict(self.latest_values)
 
         if not self._trc_mode:
-            self._record_history(snapshot)
+            self._record_history(snapshot, CHARGE_DISCHARGE_GRAPH_IDS)
 
         if self._graph_mode:
             try:
                 chart = self.query_one("#cg-chart", Static)
-                chart.update(self._render_chart())
+                chart.update(
+                    self._render_chart(
+                        self._graphable,
+                        self._graph_signals,
+                        self._graph_window_s,
+                    )
+                )
             except Exception:
                 pass
         else:

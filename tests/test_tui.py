@@ -19,13 +19,21 @@ from think_diag.tui import (
     CAR_STATUS_IDS,
     CDCM_IDS,
     CHARGE_DISCHARGE_IDS,
+    PERFORMANCE_GAUGE_CONFIG,
     PERFORMANCE_IDS,
     PCU_IDS,
+    POWER_RESERVE_MAX_AMPS,
     POWER_STEERING_IDS,
     RCM_IDS,
     TPMS_IDS,
     ThinkDiagApp,
 )
+
+
+def _strip_markup(s: str) -> str:
+    """Drop Rich markup tags so visible content can be asserted."""
+    import re
+    return re.sub(r"\[/?[^\]]*\]", "", s)
 
 SAMPLE_TRC = Path(__file__).resolve().parent.parent / "doc" / "trc" / "Start_attempt_06112023.trc"
 
@@ -295,10 +303,11 @@ class TestChargeDischargeGraph:
     @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
     def test_build_graphable_signals_returns_numeric_only(self):
         """Enums and 1-bit booleans should be excluded from graphable list."""
+        from think_diag.tui import CHARGE_DISCHARGE_GRAPH_IDS
         app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
         app.db = load_dbc()
 
-        graphable = app._build_graphable_signals()
+        graphable = app._build_graphable_signals(CHARGE_DISCHARGE_GRAPH_IDS)
 
         assert len(graphable) > 0, "Expected at least some numeric signals"
         # Every entry must be a real signal in CHARGE_DISCHARGE_IDS.
@@ -312,6 +321,7 @@ class TestChargeDischargeGraph:
     @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
     def test_record_history_appends_numeric_signals(self):
         """_record_history should add a (timestamp, value) entry per graphable signal."""
+        from think_diag.tui import CHARGE_DISCHARGE_GRAPH_IDS
         app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
         app.db = load_dbc()
 
@@ -326,7 +336,7 @@ class TestChargeDischargeGraph:
             999: ("Other_Frame", {"Voltage": 1.0}),  # not in CHARGE_DISCHARGE_IDS
         }
 
-        app._record_history(snapshot)
+        app._record_history(snapshot, CHARGE_DISCHARGE_GRAPH_IDS)
 
         assert "769:Battery_Voltage" in app._graph_history
         assert "769:Battery_Current" in app._graph_history
@@ -343,12 +353,13 @@ class TestChargeDischargeGraph:
     @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
     def test_record_history_throttles_duplicates(self):
         """Two rapid calls should produce only one history entry."""
+        from think_diag.tui import CHARGE_DISCHARGE_GRAPH_IDS
         app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
         app.db = load_dbc()
 
         snapshot = {769: ("BMS_System_Data_0", {"Battery_Voltage": 105.4})}
-        app._record_history(snapshot)
-        app._record_history(snapshot)
+        app._record_history(snapshot, CHARGE_DISCHARGE_GRAPH_IDS)
+        app._record_history(snapshot, CHARGE_DISCHARGE_GRAPH_IDS)
 
         v = app._graph_history["769:Battery_Voltage"]
         assert len(v) == 1, "Throttle should suppress samples within 0.25 s"
@@ -358,17 +369,16 @@ class TestChargeDischargeGraph:
         """With no signals selected, the chart shows a placeholder hint."""
         app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
         app.db = load_dbc()
-        app._graph_signals = set()
-        out = app._render_chart()
+        out = app._render_chart([], set(), 60.0)
         assert "No signals selected" in out
 
     @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
     def test_render_chart_with_history(self):
         """A signal with history should render a plotted line and current value."""
+        from think_diag.tui import CHARGE_DISCHARGE_GRAPH_IDS
         app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
         app.db = load_dbc()
-        app._graph_window_s = 60.0
-        app._graphable = app._build_graphable_signals()
+        graphable = app._build_graphable_signals(CHARGE_DISCHARGE_GRAPH_IDS)
 
         # Synthetic ramp 0..19 spread evenly across the 60 s window.
         now = app._trc_messages[-1].time_ms / 1000.0 if app._trc_messages else 1000.0
@@ -377,9 +387,8 @@ class TestChargeDischargeGraph:
             t = now - 60.0 + i * 3.0
             history.append((t, float(i)))
         app._graph_history["769:Battery_Voltage"] = history
-        app._graph_signals = {"769:Battery_Voltage"}
 
-        out = app._render_chart()
+        out = app._render_chart(graphable, {"769:Battery_Voltage"}, 60.0)
 
         # Legend should show both message and signal names.
         assert "Battery_Voltage" in out
@@ -400,14 +409,13 @@ class TestChargeDischargeGraph:
 
     def test_format_window(self):
         app = ThinkDiagApp()
-        app._graph_window_s = 30
-        assert app._format_window() == "30s"
-        app._graph_window_s = 60
-        assert app._format_window() == "1m"
-        app._graph_window_s = 300
-        assert app._format_window() == "5m"
-        app._graph_window_s = 3600
-        assert app._format_window() == "1h"
+        assert app._format_window(30) == "30s"
+        assert app._format_window(60) == "1m"
+        assert app._format_window(300) == "5m"
+        assert app._format_window(3600) == "1h"
+        # Backward-compat: no arg uses the instance's _graph_window_s.
+        app._graph_window_s = 1800
+        assert app._format_window() == "30m"
 
 
 class TestChargeDischargeView:
@@ -461,3 +469,279 @@ class TestChargeDischargeView:
             btn_60 = app.query_one("#cg-win-60", Button)
             assert btn_300.has_class("-on")
             assert not btn_60.has_class("-on")
+
+
+class TestPerformanceGaugeConfig:
+    """The gauge config drives every gauge in the Performance view."""
+
+    def test_config_covers_required_signals(self):
+        """All six signals from the spec must each have a gauge entry."""
+        required = {
+            (769, "sys_voltage"),
+            (769, "sys_current"),
+            (611, "SLI_AmbientTemperature"),
+            (769, "sys_tempMean"),
+            (769, "sys_dod"),
+            (611, "VehicleSpeed"),
+        }
+        present = {(c["frame_id"], c["signal"]) for c in PERFORMANCE_GAUGE_CONFIG}
+        assert required.issubset(present)
+        assert len(PERFORMANCE_GAUGE_CONFIG) == 6
+
+    def test_voltage_range(self):
+        cfg = next(c for c in PERFORMANCE_GAUGE_CONFIG if c["signal"] == "sys_voltage")
+        assert cfg["vmin"] == 240.0
+        assert cfg["vmax"] == 405.0
+        assert cfg["unit"] == "V"
+
+    def test_current_is_power_reserve(self):
+        cfg = next(c for c in PERFORMANCE_GAUGE_CONFIG if c["signal"] == "sys_current")
+        assert cfg.get("kind") == "reserve"
+        assert cfg["vmin"] == 0.0
+        assert cfg["vmax"] == 100.0
+        assert cfg["unit"] == "%"
+        assert POWER_RESERVE_MAX_AMPS == 73.5
+
+    def test_temperature_ranges(self):
+        for sig in ("SLI_AmbientTemperature", "sys_tempMean"):
+            cfg = next(c for c in PERFORMANCE_GAUGE_CONFIG if c["signal"] == sig)
+            assert cfg["vmin"] == -10.0
+            assert cfg["vmax"] == 50.0
+
+    def test_dod_is_reversed(self):
+        """sys_dod gauge labels go 100 (left) → 0 (right) per spec."""
+        cfg = next(c for c in PERFORMANCE_GAUGE_CONFIG if c["signal"] == "sys_dod")
+        assert cfg["vmin"] == 100.0
+        assert cfg["vmax"] == 0.0
+
+    def test_speed_range(self):
+        cfg = next(c for c in PERFORMANCE_GAUGE_CONFIG if c["signal"] == "VehicleSpeed")
+        assert cfg["vmin"] == 0.0
+        assert cfg["vmax"] == 140.0
+        assert cfg["unit"] == "kph"
+
+
+class TestRenderGauge:
+    """Pixel-level checks on the half-circle gauge renderer."""
+
+    def test_returns_consistent_visible_width(self):
+        """All lines of one gauge have the same visible width — required for tiling."""
+        app = ThinkDiagApp()
+        lines = app._render_gauge("PACK VOLTAGE", 320.0, 240.0, 405.0, "V")
+        widths = {len(_strip_markup(line)) for line in lines}
+        assert widths == {app._GAUGE_W}
+
+    def test_includes_endpoint_labels_and_pivot(self):
+        """Endpoint labels appear inside the rendered gauge, plus the pivot dot."""
+        app = ThinkDiagApp()
+        out = "\n".join(
+            _strip_markup(line)
+            for line in app._render_gauge("X", 50.0, 0.0, 100.0, "%")
+        )
+        assert "0" in out
+        assert "100" in out
+        assert "●" in out  # pivot
+        assert "▪" in out  # at least one needle cell
+        assert "50.00 %" in out
+
+    def test_no_value_renders_open_pivot_no_needle(self):
+        """With value=None the gauge has the open pivot and no needle marks."""
+        app = ThinkDiagApp()
+        out = "\n".join(
+            _strip_markup(line)
+            for line in app._render_gauge("X", None, 0.0, 100.0, "%")
+        )
+        assert "○" in out  # open pivot
+        assert "▪" not in out  # no needle squares
+        assert "--" in out
+
+    def test_clamps_out_of_range_values(self):
+        """Values past vmax don't crash and don't escape the card."""
+        app = ThinkDiagApp()
+        for v in (-9999.0, 9999.0):
+            lines = app._render_gauge("X", v, 0.0, 100.0, "%")
+            widths = {len(_strip_markup(line)) for line in lines}
+            assert widths == {app._GAUGE_W}
+
+    def test_reversed_range_places_high_value_on_left(self):
+        """vmin > vmax (e.g. DOD) reverses tick label order — 100 left, 0 right."""
+        app = ThinkDiagApp()
+        lines = [
+            _strip_markup(line)
+            for line in app._render_gauge("DOD", 50.0, 100.0, 0.0, "%")
+        ]
+        # Find the pivot row — that's where leftmost / rightmost end labels live.
+        pivot_row = next(line for line in lines if "●" in line)
+        # "100" is on the left half, "0" appears in the right half.
+        idx_100 = pivot_row.find("100")
+        idx_0 = pivot_row.rfind("0")
+        assert 0 <= idx_100 < len(pivot_row) // 2
+        assert idx_0 > len(pivot_row) // 2
+
+
+class TestRenderPerformanceGauges:
+    """The grid renderer that tiles 6 gauges from a snapshot."""
+
+    def test_grid_renders_all_six_labels(self):
+        app = ThinkDiagApp()
+        snapshot = {
+            769: ("BMS_System_Data_0", {
+                "sys_voltage": 312.0,
+                "sys_current": 24.2,
+                "sys_tempMean": 28.0,
+                "sys_dod": 35.0,
+            }),
+            611: ("PCU_Information_0", {
+                "SLI_AmbientTemperature": 18.5,
+                "VehicleSpeed": 65.0,
+            }),
+        }
+        out = _strip_markup(app._render_performance_gauges(snapshot))
+        for label in (
+            "PACK VOLTAGE", "POWER RESERVE", "AMBIENT TEMP",
+            "PACK TEMP", "DEPTH OF DISCHARGE", "VEHICLE SPEED",
+        ):
+            assert label in out, f"missing gauge {label!r}"
+
+    def test_power_reserve_inverts_current(self):
+        """0 A drawn → 100% reserve; full discharge → 0% reserve."""
+        app = ThinkDiagApp()
+        zero = _strip_markup(app._render_performance_gauges({
+            769: ("BMS_System_Data_0", {"sys_current": 0.0}),
+        }))
+        full = _strip_markup(app._render_performance_gauges({
+            769: ("BMS_System_Data_0", {"sys_current": POWER_RESERVE_MAX_AMPS}),
+        }))
+        assert "100.00 %" in zero
+        assert "0.00 %" in full
+        # Raw amps shown as the secondary readout.
+        assert f"{POWER_RESERVE_MAX_AMPS:.1f} A" in full
+
+    def test_power_reserve_clamps_negative_current(self):
+        """Regen/charging (negative current) clamps to 100% reserve."""
+        app = ThinkDiagApp()
+        out = _strip_markup(app._render_performance_gauges({
+            769: ("BMS_System_Data_0", {"sys_current": -10.0}),
+        }))
+        assert "100.00 %" in out
+
+    def test_missing_snapshot_renders_placeholder(self):
+        """An empty snapshot still renders all six cards with `--` placeholders."""
+        app = ThinkDiagApp()
+        out = _strip_markup(app._render_performance_gauges({}))
+        assert out.count("--") >= 6
+        assert "PACK VOLTAGE" in out
+
+
+class TestPerformanceView:
+    """Integration tests for the Performance view in the running app."""
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_performance_starts_in_gauge_mode(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-perf")
+            await pilot.pause()
+
+            assert app._perf_view_mode == "gauges"
+            app.query_one("#perf-gauges", Static)
+            # All three mode buttons are present.
+            app.query_one("#perf-mode-gauges", Button)
+            app.query_one("#perf-mode-table", Button)
+            app.query_one("#perf-mode-graph", Button)
+            with pytest.raises(Exception):
+                app.query_one("#data-table", DataTable)
+            with pytest.raises(Exception):
+                app.query_one("#perf-chart", Static)
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_performance_switch_to_table(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-perf")
+            await pilot.pause()
+            await pilot.click("#perf-mode-table")
+            await pilot.pause()
+
+            assert app._perf_view_mode == "table"
+            app.query_one("#data-table", DataTable)
+            with pytest.raises(Exception):
+                app.query_one("#perf-gauges", Static)
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_performance_switch_to_graph(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-perf")
+            await pilot.pause()
+            await pilot.click("#perf-mode-graph")
+            await pilot.pause()
+
+            assert app._perf_view_mode == "graph"
+            app.query_one("#perf-chart", Static)
+            app.query_one("#perf-win-60", Button)
+            # Default selection seeds two gauge signals.
+            assert len(app._perf_graph_signals) >= 1
+            with pytest.raises(Exception):
+                app.query_one("#perf-gauges", Static)
+            with pytest.raises(Exception):
+                app.query_one("#data-table", DataTable)
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_performance_graph_window_button_updates_state(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-perf")
+            await pilot.pause()
+            await pilot.click("#perf-mode-graph")
+            await pilot.pause()
+
+            await pilot.click("#perf-win-300")
+            await pilot.pause()
+
+            assert app._perf_graph_window_s == 300.0
+            btn_300 = app.query_one("#perf-win-300", Button)
+            btn_60 = app.query_one("#perf-win-60", Button)
+            assert btn_300.has_class("-on")
+            assert not btn_60.has_class("-on")
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_performance_graph_signal_toggle(self):
+        """Clicking a signal button flips it in/out of _perf_graph_signals."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-perf")
+            await pilot.pause()
+            await pilot.click("#perf-mode-graph")
+            await pilot.pause()
+
+            # Find a signal that started OFF (the default seeds only voltage
+            # and current), then click it once to confirm it becomes selected.
+            off_idx = next(
+                idx
+                for idx, (fid, sig, _) in enumerate(app._perf_graphable)
+                if f"{fid}:{sig}" not in app._perf_graph_signals
+            )
+            fid, sig, _ = app._perf_graphable[off_idx]
+            key = f"{fid}:{sig}"
+
+            await pilot.click(f"#perf-sig-{off_idx}")
+            await pilot.pause()
+            assert key in app._perf_graph_signals
+            assert app.query_one(f"#perf-sig-{off_idx}", Button).has_class("-on")
+
+    def test_build_perf_graphable_returns_gauge_signals(self):
+        """_build_perf_graphable yields one entry per gauge config item."""
+        from think_diag.tui import PERFORMANCE_GAUGE_CONFIG
+        app = ThinkDiagApp()
+        app.db = load_dbc()
+        graphable = app._build_perf_graphable()
+        assert len(graphable) == len(PERFORMANCE_GAUGE_CONFIG)
+        keys = {(fid, sig) for fid, sig, _ in graphable}
+        for cfg in PERFORMANCE_GAUGE_CONFIG:
+            assert (cfg["frame_id"], cfg["signal"]) in keys
