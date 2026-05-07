@@ -22,7 +22,7 @@ Warnings: A button for all warnings that are not errors
 BMS status: check and clear hard fault of bms with confirmation. (msg 0x611 to read, )
 BMS and EDL_Data: BMS/Battery related data (all messages)
 PCU Data: PCU related data (msg310, msg311)
-Charge/Discharge: A button that shows charge or discharge information from the PCU and BMS. (msg301, msg302, msg306,)
+Charge/Discharge: A button that shows charge or discharge information from the PCU and BMS. (msg301, msg302, msg306,311,352, 769, 851) With a graphing option. The time domain of the graph is adjustable using buttons and available messages to graph on the display is user configurable via buttons. 
 Performance: shows BMS current, temperature, pcu.  (msg301, msg302, msg263)
 PowerSteering: Power steering system info (msg115, )
 ABS: ABS related system info (msg210, )

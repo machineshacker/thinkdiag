@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from pathlib import Path
 from threading import Lock
 
@@ -18,12 +19,15 @@ from think_diag.bms_codes import (
     decode_err_reason,
     needs_bms_reset,
 )
+from datetime import datetime as _dt
+
 from think_diag.can import (
     BMS_RESET_ACK_DATA,
     BMS_RESET_ACK_ID,
     BMS_RESET_DATA,
     BMS_RESET_ID,
     TrcMessage,
+    TrcWriter,
     open_bus,
     decode_message,
     find_canable_devices,
@@ -73,6 +77,10 @@ CHARGE_DISCHARGE_IDS: set[int] = {
     852,  # CHG_Status2       (0x354) — charger temps, mains voltage, available power
     853,  # CHG_Errors        (0x355) — charger error signals
 }
+
+# Subset of CHARGE_DISCHARGE_IDS that we actually plot. 0x306 (energy content,
+# internal resistance) is shown in the table but isn't useful as a time-series.
+CHARGE_DISCHARGE_GRAPH_IDS: set[int] = CHARGE_DISCHARGE_IDS - {774}
 
 PERFORMANCE_IDS: set[int] = {
     769,  # BMS_System_Data_0 (0x301) — current, voltage, mean temp
@@ -403,6 +411,83 @@ class ThinkDiagApp(App):
     #welcome {
         color: #cc8855;
     }
+
+    /* ── Charge/Discharge graph controls ─────────────────── */
+
+    #cg-toggle {
+        width: auto;
+        min-width: 18;
+        height: 1;
+        margin: 0 0 1 0;
+        padding: 0 2;
+        border: none;
+        background: #475466;
+        color: #aabbcc;
+        text-style: bold;
+    }
+    #cg-toggle:hover {
+        background: #576678;
+        color: #ccddef;
+        border: none;
+    }
+    #cg-toggle:focus {
+        border: none;
+        text-style: bold underline;
+    }
+
+    .cg-row {
+        height: 1;
+        margin-bottom: 1;
+    }
+
+    .cg-row-label {
+        width: 16;
+        height: 1;
+        color: #cc8855;
+        content-align: left middle;
+    }
+
+    .cg-btn {
+        width: auto;
+        min-width: 6;
+        height: 1;
+        margin: 0 1 0 0;
+        padding: 0 1;
+        border: none;
+        background: #3b4354;
+        color: #aabbcc;
+    }
+    .cg-btn:hover {
+        background: #4e5d73;
+        color: #ccddef;
+        border: none;
+    }
+    .cg-btn:focus {
+        border: none;
+        text-style: bold underline;
+    }
+    .cg-btn.-on {
+        background: #5bb4e5;
+        color: #1a1c24;
+    }
+    .cg-btn.-on:hover {
+        background: #7bc5ef;
+        color: #1a1c24;
+    }
+
+    #cg-signals {
+        height: auto;
+        max-height: 8;
+        overflow-y: auto;
+        margin-bottom: 1;
+    }
+
+    #cg-chart {
+        height: 1fr;
+        background: #0a0a14;
+        color: #ccddef;
+        padding: 1 0;
+    }
     """
 
     BINDINGS = [
@@ -437,6 +522,16 @@ class ThinkDiagApp(App):
         # Trace-file mode: parsed messages kept for the live-replay view.
         self._trc_messages: list[TrcMessage] = []
         self._trc_mode: bool = trc_path is not None
+        # Live recording: TrcWriter when active, None when idle.
+        self._trc_writer: TrcWriter | None = None
+        self._trc_writer_path: Path | None = None
+        # Charge / Discharge graph state.
+        self._graph_mode: bool = False
+        self._graph_window_s: float = 60.0
+        self._graph_history: dict[str, deque[tuple[float, float]]] = {}
+        self._graph_signals: set[str] = set()
+        # Stable order: button "cg-sig-{idx}" maps to _graphable[idx].
+        self._graphable: list[tuple[int, str, str]] = []
 
     def compose(self) -> ComposeResult:
         # Top frame: full-width bar + elbow connecting to sidebar
@@ -522,6 +617,16 @@ class ThinkDiagApp(App):
                 if result is not None:
                     name, decoded = result
                     self.latest_values[msg.can_id] = (name, decoded)
+            # Default the graph window to the smallest preset that fits
+            # the entire trace, so opening Charge/Discharge shows everything.
+            if self._trc_messages:
+                span = (
+                    self._trc_messages[-1].time_ms
+                    - self._trc_messages[0].time_ms
+                ) / 1000.0
+                presets = (30, 60, 300, 900, 1800, 3600, 10800, 21600)
+                fit = next((p for p in presets if p >= span), presets[-1])
+                self._graph_window_s = float(fit)
             try:
                 title = self.query_one("#td-title", Static)
                 title.update(
@@ -590,6 +695,49 @@ class ThinkDiagApp(App):
             self._send_bms_reset()
             return
 
+        # Recording toggle in the Live Data view — keeps the CAN reader
+        # running so the recording starts/stops without dropping frames.
+        if btn == "live-record":
+            self._toggle_recording()
+            return
+
+        # Charge/Discharge sub-controls — keep the CAN reader running so
+        # toggling graph mode or changing window/signals doesn't drop frames.
+        if btn == "cg-toggle":
+            self._graph_mode = not self._graph_mode
+            await self._show_charge_discharge()
+            return
+        if btn and btn.startswith("cg-win-"):
+            secs = int(btn.removeprefix("cg-win-"))
+            self._graph_window_s = float(secs)
+            for s in (30, 60, 300, 900, 1800, 3600, 10800, 21600):
+                try:
+                    b = self.query_one(f"#cg-win-{s}", Button)
+                    if s == secs:
+                        b.add_class("-on")
+                    else:
+                        b.remove_class("-on")
+                except Exception:
+                    pass
+            self._refresh_charge_discharge()
+            return
+        if btn and btn.startswith("cg-sig-"):
+            try:
+                idx = int(btn.removeprefix("cg-sig-"))
+            except ValueError:
+                return
+            if 0 <= idx < len(self._graphable):
+                fid, sig_name, _ = self._graphable[idx]
+                key = f"{fid}:{sig_name}"
+                if key in self._graph_signals:
+                    self._graph_signals.discard(key)
+                    event.button.remove_class("-on")
+                else:
+                    self._graph_signals.add(key)
+                    event.button.add_class("-on")
+                self._refresh_charge_discharge()
+            return
+
         self._stop_can()
 
         if btn == "btn-conn":
@@ -606,9 +754,7 @@ class ThinkDiagApp(App):
         elif btn == "btn-pcu":
             await self._show_table("dashboard", "PCU Data", PCU_IDS)
         elif btn == "btn-charge":
-            await self._show_table(
-                "dashboard", "Charge / Discharge", CHARGE_DISCHARGE_IDS
-            )
+            await self._show_charge_discharge()
         elif btn == "btn-perf":
             await self._show_table("dashboard", "Performance", PERFORMANCE_IDS)
         elif btn == "btn-status":
@@ -699,8 +845,17 @@ class ThinkDiagApp(App):
         await content.mount(
             Static("[bold]Live Data — All Messages[/]\n", classes="view-title")
         )
+        record_label = (
+            "STOP RECORDING" if self._trc_writer is not None else "RECORD .TRC"
+        )
+        await content.mount(Button(record_label, id="live-record"))
+        await content.mount(Static("", id="live-record-status"))
+        if self._trc_writer is not None:
+            self._update_record_status()
         await content.mount(RichLog(id="live-log", highlight=True, markup=True))
         self._read_can_live()
+        # Tick the record-status line so the frame counter updates live.
+        self._refresh_timer = self.set_interval(0.5, self._update_record_status)
 
     def _format_decoded_msg(
         self, can_id: int, data: bytes, name: str, decoded: dict[str, object],
@@ -769,6 +924,16 @@ class ThinkDiagApp(App):
             if frame is None:
                 continue
 
+            # Record every frame (pre-decode) so the .trc captures the
+            # full bus, including frames not in the DBC.
+            if self._trc_writer is not None:
+                try:
+                    self._trc_writer.write_frame(
+                        frame.arbitration_id, frame.data
+                    )
+                except Exception:
+                    pass
+
             result = decode_message(self.db, frame.arbitration_id, frame.data)
             if result is None:
                 continue
@@ -780,6 +945,66 @@ class ThinkDiagApp(App):
                 frame.arbitration_id, frame.data, name, decoded,
             )
             self.call_from_thread(self._log_write, text)
+
+    def _toggle_recording(self) -> None:
+        """Start or stop a .trc recording from the Live Data view."""
+        if self._trc_writer is not None:
+            path = self._trc_writer_path
+            count = self._trc_writer.msg_count
+            try:
+                self._trc_writer.close()
+            except Exception:
+                pass
+            self._trc_writer = None
+            self._trc_writer_path = None
+            try:
+                btn = self.query_one("#live-record", Button)
+                btn.label = "RECORD .TRC"
+            except Exception:
+                pass
+            try:
+                status = self.query_one("#live-record-status", Static)
+                status.update(
+                    f"[dim]Saved [bold]{path.name}[/] "
+                    f"({count} frames).[/]"
+                )
+            except Exception:
+                pass
+            return
+
+        filename = f"think-diag-{_dt.now():%Y%m%d-%H%M%S}.trc"
+        path = Path.cwd() / filename
+        try:
+            self._trc_writer = TrcWriter(path)
+            self._trc_writer_path = path
+        except Exception as e:
+            try:
+                status = self.query_one("#live-record-status", Static)
+                status.update(f"[bold red]Failed to open {path.name}: {e}[/]")
+            except Exception:
+                pass
+            self._trc_writer = None
+            self._trc_writer_path = None
+            return
+        try:
+            btn = self.query_one("#live-record", Button)
+            btn.label = "STOP RECORDING"
+        except Exception:
+            pass
+        self._update_record_status()
+
+    def _update_record_status(self) -> None:
+        if self._trc_writer is None or self._trc_writer_path is None:
+            return
+        try:
+            status = self.query_one("#live-record-status", Static)
+            status.update(
+                f"[bold #ee6644]● REC[/] "
+                f"[dim]→ {self._trc_writer_path.name} "
+                f"({self._trc_writer.msg_count} frames)[/]"
+            )
+        except Exception:
+            pass
 
     def _log_write(self, text: str) -> None:
         try:
@@ -976,6 +1201,525 @@ class ThinkDiagApp(App):
         if count == 0:
             table.add_row("--", "No active warnings", "--")
 
+    # ── Charge / Discharge view (table + graph) ──────────────────────────
+
+    def _build_graphable_signals(self) -> list[tuple[int, str, str]]:
+        """Enumerate numeric, scalar signals from CHARGE_DISCHARGE_IDS.
+
+        Returns a list of (frame_id, signal_name, unit) sorted by frame ID and
+        DBC signal order. Enums (signals with choices) and single-bit booleans
+        are excluded since they aren't meaningful to plot.
+        """
+        out: list[tuple[int, str, str]] = []
+        if self.db is None:
+            return out
+        for fid in sorted(CHARGE_DISCHARGE_GRAPH_IDS):
+            try:
+                msg = self.db.get_message_by_frame_id(fid)
+            except KeyError:
+                continue
+            for sig in msg.signals:
+                if sig.choices:
+                    continue
+                if sig.length <= 1:
+                    continue
+                out.append((fid, sig.name, sig.unit or ""))
+        return out
+
+    def _record_history(
+        self,
+        snapshot: dict[int, tuple[str, dict[str, object]]],
+    ) -> None:
+        """Append one sample per graphable signal to its history deque."""
+        ts = time.monotonic()
+        for fid in CHARGE_DISCHARGE_GRAPH_IDS:
+            entry = snapshot.get(fid)
+            if entry is None:
+                continue
+            _name, decoded = entry
+            for sig, val in decoded.items():
+                if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    continue
+                key = f"{fid}:{sig}"
+                hist = self._graph_history.get(key)
+                if hist is None:
+                    hist = deque(maxlen=20000)
+                    self._graph_history[key] = hist
+                # Throttle slightly so duplicate ticks don't spam history.
+                if not hist or hist[-1][0] < ts - 0.25:
+                    hist.append((ts, float(val)))
+
+    def _populate_history_from_trc(self) -> None:
+        """Pre-fill history from a parsed trace file (uses trc timestamps).
+
+        Loads every sample for the entire trace — no maxlen cap, so long
+        drive-cycle files keep all their data and can be viewed at any window.
+        """
+        self._graph_history.clear()
+        for msg in self._trc_messages:
+            if msg.can_id not in CHARGE_DISCHARGE_GRAPH_IDS:
+                continue
+            result = decode_message(self.db, msg.can_id, msg.data)
+            if result is None:
+                continue
+            _name, decoded = result
+            ts = msg.time_ms / 1000.0
+            for sig, val in decoded.items():
+                if isinstance(val, bool) or not isinstance(val, (int, float)):
+                    continue
+                key = f"{msg.can_id}:{sig}"
+                hist = self._graph_history.get(key)
+                if hist is None:
+                    hist = deque()
+                    self._graph_history[key] = hist
+                hist.append((ts, float(val)))
+
+    def _format_window(self) -> str:
+        s = self._graph_window_s
+        if s < 60:
+            return f"{int(s)}s"
+        if s < 3600:
+            return f"{int(s / 60)}m"
+        return f"{int(s / 3600)}h"
+
+    _CHART_WIDTH = 60
+    _CHART_HEIGHT = 14
+    _CHART_FRAME = "#cc8855"
+    _CHART_GRID = "#1f2530"
+    _CHART_AXIS = "#aabbcc"
+    _CHART_PALETTE = (
+        "#ffcc44",  # amber
+        "#5bb4e5",  # cyan
+        "#ee6644",  # red-orange
+        "#88cc66",  # green
+        "#cc88cc",  # magenta
+        "#aabbcc",  # blue-gray
+    )
+
+    def _render_chart(self) -> str:
+        """Render an LCARS-style multi-signal time-series chart.
+
+        Each selected signal is normalized to its own min/max and plotted as a
+        connected line in its own color on a shared grid. The legend on the
+        right shows the current value and absolute range per signal.
+        """
+        if not self._graph_signals:
+            return (
+                "[dim]No signals selected. "
+                "Click a signal button above to plot it.[/]"
+            )
+
+        if self._trc_mode:
+            now = self._trc_messages[-1].time_ms / 1000.0 if self._trc_messages else 0.0
+        else:
+            now = time.monotonic()
+
+        window = self._graph_window_s
+        W = self._CHART_WIDTH
+        H = self._CHART_HEIGHT
+        FRAME = self._CHART_FRAME
+        GRID = self._CHART_GRID
+        AXIS = self._CHART_AXIS
+        PALETTE = self._CHART_PALETTE
+
+        # Preserve _graphable order for stable signal->color mapping.
+        selected: list[tuple[int, str, str]] = [
+            (fid, sig, unit)
+            for fid, sig, unit in self._graphable
+            if f"{fid}:{sig}" in self._graph_signals
+        ]
+        seen = {f"{fid}:{sig}" for fid, sig, _ in selected}
+        for key in sorted(self._graph_signals - seen):
+            fid_str, sig = key.split(":", 1)
+            fid = int(fid_str)
+            selected.append((fid, sig, self._signal_unit(fid, sig)))
+
+        # Per-signal stats and points.
+        sig_data: list[dict] = []
+        for i, (fid, sig, unit) in enumerate(selected):
+            color = PALETTE[i % len(PALETTE)]
+            try:
+                msg_name = self.db.get_message_by_frame_id(fid).name
+            except (KeyError, AttributeError):
+                msg_name = f"0x{fid:X}"
+            history = self._graph_history.get(f"{fid}:{sig}") or []
+            recent = [(t, v) for t, v in history if t >= now - window]
+            if recent:
+                vals = [v for _, v in recent]
+                vmin, vmax = min(vals), max(vals)
+                cur = recent[-1][1]
+            else:
+                vmin = vmax = cur = None
+            sig_data.append({
+                "color": color, "msg_name": msg_name, "sig": sig, "unit": unit,
+                "vmin": vmin, "vmax": vmax, "cur": cur, "recent": recent,
+            })
+
+        # Plot grid: each cell is (char, fg_color or None).
+        grid: list[list[tuple[str, str | None]]] = [
+            [(" ", None) for _ in range(W)] for _ in range(H)
+        ]
+        # Background grid: dashed horizontal lines at the same rows the
+        # Y-axis ticks land on, dashed vertical lines at quartile columns,
+        # ┼ at intersections. Drawn before the data so plotted points and
+        # connectors overwrite the grid where they overlap.
+        NUM_TICKS = 5
+        grid_rows = {
+            round(i * (H - 1) / (NUM_TICKS - 1)) for i in range(NUM_TICKS)
+        }
+        grid_cols = {
+            round(i * (W - 1) / (NUM_TICKS - 1)) for i in range(NUM_TICKS)
+        }
+        for r in range(H):
+            on_h = r in grid_rows
+            for c in range(W):
+                on_v = c in grid_cols
+                if on_h and on_v:
+                    grid[r][c] = ("┼", GRID)
+                elif on_h:
+                    grid[r][c] = ("┄", GRID)
+                elif on_v:
+                    grid[r][c] = ("┊", GRID)
+
+        # Plot connected lines per signal.
+        bin_size = window / W
+        for d in sig_data:
+            if not d["recent"] or d["vmin"] is None:
+                continue
+            rng = (d["vmax"] - d["vmin"]) or 1.0
+            col_rows: list[int | None] = [None] * W
+            for col in range(W):
+                t0 = now - window + col * bin_size
+                t1 = t0 + bin_size
+                col_vals = [v for (t, v) in d["recent"] if t0 <= t < t1]
+                if col_vals:
+                    avg = sum(col_vals) / len(col_vals)
+                    norm = (avg - d["vmin"]) / rng
+                    row = int(round((1 - norm) * (H - 1)))
+                    col_rows[col] = max(0, min(H - 1, row))
+
+            # Forward-fill empty columns so the line stays continuous.
+            last = None
+            for col in range(W):
+                if col_rows[col] is None and last is not None:
+                    col_rows[col] = last
+                elif col_rows[col] is not None:
+                    last = col_rows[col]
+
+            # Draw the line: dot at each column, vertical connector on jumps.
+            prev = None
+            for col in range(W):
+                r = col_rows[col]
+                if r is None:
+                    continue
+                if prev is not None and prev != r:
+                    lo, hi = (prev, r) if prev < r else (r, prev)
+                    for rr in range(lo, hi):
+                        grid[rr][col] = ("│", d["color"])
+                grid[r][col] = ("●", d["color"])
+                prev = r
+
+        # Render plot rows.
+        plot_lines: list[str] = []
+        for r in range(H):
+            buf = []
+            for c in range(W):
+                ch, color = grid[r][c]
+                if color:
+                    buf.append(f"[{color}]{ch}[/]")
+                else:
+                    buf.append(ch)
+            plot_lines.append("".join(buf))
+
+        # Y-axis layout: signal[0] (primary) → innermost left axis,
+        # signal[1] → right axis, signal[2..] → stacked outward on the left.
+        # Each axis shows its own ticks color-matched to the owning signal,
+        # since signals are individually normalized.
+        LABEL_W = 8
+        signals_with_data = [d for d in sig_data if d["vmin"] is not None]
+        right_axis = (
+            signals_with_data[1] if len(signals_with_data) >= 2 else None
+        )
+        # left_axes is innermost-first: index 0 is adjacent to the frame.
+        left_axes: list[dict] = []
+        if signals_with_data:
+            left_axes.append(signals_with_data[0])
+        left_axes.extend(signals_with_data[2:])
+
+        primary = signals_with_data[0] if signals_with_data else None
+
+        num_ticks = 5
+        tick_rows = [
+            round(i * (H - 1) / (num_ticks - 1)) for i in range(num_ticks)
+        ]
+
+        def _axis_labels(d: dict) -> dict[int, str]:
+            rng = (d["vmax"] - d["vmin"]) or 1.0
+            labels: dict[int, str] = {}
+            for r in tick_rows:
+                val = d["vmax"] - (r / (H - 1)) * rng
+                labels[r] = f"{val:>{LABEL_W}.2f}"
+            return labels
+
+        left_axis_labels = [_axis_labels(d) for d in left_axes]
+        right_axis_labels = _axis_labels(right_axis) if right_axis else {}
+
+        n_left = len(left_axes)
+        # Reserve at least one column on the left for visual stability.
+        LEFT_W = LABEL_W * max(n_left, 1)
+        RIGHT_W = LABEL_W if right_axis else 0
+
+        # Legend lines (right-most column).
+        # Two lines per signal so message + signal names fit without truncation.
+        # Mark which side owns each signal's Y axis.
+        legend: list[str] = []
+        for d in sig_data:
+            if d is right_axis:
+                y_marker = " [dim]Y ▶[/]"
+            elif any(d is la for la in left_axes):
+                y_marker = " [dim]◀ Y[/]"
+            else:
+                y_marker = ""
+            legend.append(f"[{d['color']}]●[/] [bold]{d['sig'][:24]}[/]{y_marker}")
+            legend.append(f"   [dim]{d['msg_name'][:30]}[/]")
+            if d["cur"] is not None:
+                unit_str = f" {d['unit']}" if d["unit"] else ""
+                legend.append(
+                    f"   [bold {d['color']}]{d['cur']:>9.2f}[/]{unit_str}"
+                )
+                legend.append(
+                    f"   [dim]{d['vmin']:.2f} .. {d['vmax']:.2f}[/]"
+                )
+            else:
+                legend.append("   [dim]no data[/]")
+            legend.append("")
+        legend.append(f"[bold {FRAME}]WINDOW[/]")
+        legend.append(f"   [bold]{self._format_window()}[/]")
+
+        # Compose.
+        out: list[str] = []
+        left_pad = " " * LEFT_W
+        bar_w = LEFT_W + W + 2 + RIGHT_W
+        title = " POWER STATUS"
+        out.append(
+            f"[bold #1a1c24 on {FRAME}]{title:<{bar_w}}[/]"
+        )
+        out.append("")
+
+        # Unit row above the frame: each axis shows its unit, color-matched.
+        unit_parts: list[str] = []
+        for axis_idx in range(n_left - 1, -1, -1):
+            d = left_axes[axis_idx]
+            u = d["unit"] or ""
+            unit_parts.append(f"[bold {d['color']}]{u:>{LABEL_W}}[/]")
+        if n_left == 0:
+            unit_parts.append(" " * LABEL_W)
+        unit_parts.append(" ")          # over inner frame edge
+        unit_parts.append(" " * W)      # over plot
+        unit_parts.append(" ")          # over outer frame edge
+        if right_axis:
+            u = right_axis["unit"] or ""
+            unit_parts.append(
+                f"[bold {right_axis['color']}]{u:>{LABEL_W}}[/]"
+            )
+        out.append("".join(unit_parts))
+
+        # Frame top.
+        out.append(f"{left_pad}[{FRAME}]╭{'─' * W}╮[/]")
+
+        n_rows = max(H, len(legend))
+        for i in range(n_rows):
+            legend_part = legend[i] if i < len(legend) else ""
+            if i < H:
+                # Left axes: outermost to innermost.
+                row_parts: list[str] = []
+                for axis_idx in range(n_left - 1, -1, -1):
+                    d = left_axes[axis_idx]
+                    labels = left_axis_labels[axis_idx]
+                    if i in labels:
+                        row_parts.append(
+                            f"[bold {d['color']}]{labels[i]}[/]"
+                        )
+                    else:
+                        row_parts.append(" " * LABEL_W)
+                if n_left == 0:
+                    row_parts.append(" " * LABEL_W)
+                # Inner frame edge: ┤ when innermost left axis has a tick here.
+                inner_has_tick = n_left > 0 and i in left_axis_labels[0]
+                inner_char = "┤" if inner_has_tick else "│"
+                row_parts.append(f"[{FRAME}]{inner_char}[/]")
+                row_parts.append(plot_lines[i])
+                # Outer frame edge: ├ when right axis has a tick here.
+                outer_has_tick = right_axis is not None and i in right_axis_labels
+                outer_char = "├" if outer_has_tick else "│"
+                row_parts.append(f"[{FRAME}]{outer_char}[/]")
+                if right_axis:
+                    if i in right_axis_labels:
+                        row_parts.append(
+                            f"[bold {right_axis['color']}]"
+                            f"{right_axis_labels[i]}[/]"
+                        )
+                    else:
+                        row_parts.append(" " * LABEL_W)
+                row_parts.append(f"   {legend_part}")
+                out.append("".join(row_parts))
+            else:
+                pad_w = LEFT_W + 1 + W + 1 + RIGHT_W
+                out.append(f"{' ' * pad_w}   {legend_part}")
+
+        # Frame bottom.
+        out.append(f"{left_pad}[{FRAME}]╰{'─' * W}╯[/]")
+
+        # X-axis time labels: -window, -half, now (positioned within W+2).
+        win_label = f"-{self._format_window()}"
+        half = window / 2
+        if half < 60:
+            half_label = f"-{int(half)}s"
+        elif half < 3600:
+            half_label = f"-{int(half / 60)}m"
+        else:
+            half_label = f"-{int(half / 3600)}h"
+        right_label = "now"
+        plain = [" "] * (W + 2)
+        for i, ch in enumerate(win_label):
+            if i < len(plain):
+                plain[i] = ch
+        mid_start = (W + 2) // 2 - len(half_label) // 2
+        for i, ch in enumerate(half_label):
+            if 0 <= mid_start + i < len(plain):
+                plain[mid_start + i] = ch
+        for i, ch in enumerate(right_label):
+            pos = (W + 2) - len(right_label) + i
+            if 0 <= pos < len(plain):
+                plain[pos] = ch
+        out.append(f"{left_pad}[{AXIS}]{''.join(plain)}[/]")
+
+        return "\n".join(out)
+
+    async def _show_charge_discharge(self) -> None:
+        """Charge/Discharge view: data table or live multi-signal graph."""
+        self._active_view = "charge_discharge"
+        self._view_filter = CHARGE_DISCHARGE_IDS
+        content = await self._clear_content()
+
+        if not self._trc_mode and not self._ensure_bus():
+            await content.mount(
+                Static(
+                    "[bold red]No CANable device.[/] "
+                    "Connect a device and try again."
+                )
+            )
+            return
+
+        self._graphable = self._build_graphable_signals()
+        if not self._graph_signals and self._graphable:
+            # Default selection: voltage + current (best proxy for power).
+            for target in ("voltage", "current"):
+                for fid, sig_name, _ in self._graphable:
+                    if target in sig_name.lower():
+                        self._graph_signals.add(f"{fid}:{sig_name}")
+                        break
+            if not self._graph_signals:
+                for fid, sig_name, _ in self._graphable[:2]:
+                    self._graph_signals.add(f"{fid}:{sig_name}")
+
+        title = "Charge / Discharge"
+        if self._trc_mode:
+            title += "  [dim](trace)[/]"
+        await content.mount(Static(f"[bold]{title}[/]\n", classes="view-title"))
+
+        toggle_label = "HIDE GRAPH" if self._graph_mode else "SHOW GRAPH"
+        await content.mount(Button(toggle_label, id="cg-toggle"))
+
+        if self._graph_mode:
+            await self._mount_graph_controls(content)
+            await content.mount(Static(id="cg-chart", markup=True))
+        else:
+            table = DataTable(id="data-table")
+            await content.mount(table)
+            cols = table.add_columns("Message", "Signal", "Value", "Unit")
+            self._col_value_key = cols[2]
+            self._dashboard_row_keys = set()
+
+        if self._trc_mode:
+            if self._graph_mode and not self._graph_history:
+                self._populate_history_from_trc()
+            self._refresh_charge_discharge()
+            # Keep the chart re-rendering on a timer so any state change
+            # (signal toggle, window change) shows up promptly and the view
+            # feels live rather than frozen.
+            self._refresh_timer = self.set_interval(
+                0.5, self._refresh_charge_discharge
+            )
+        else:
+            self._read_can_bg()
+            self._refresh_timer = self.set_interval(
+                0.5, self._refresh_charge_discharge
+            )
+
+    async def _mount_graph_controls(self, content: Vertical) -> None:
+        """Mount time-window buttons and one toggle button per graphable signal."""
+        win_children: list = [Static("Window:", classes="cg-row-label")]
+        for label, secs in (
+            ("30s", 30),
+            ("1m", 60),
+            ("5m", 300),
+            ("15m", 900),
+            ("30m", 1800),
+            ("1h", 3600),
+            ("3h", 10800),
+            ("6h", 21600),
+        ):
+            cls = "cg-btn -on" if self._graph_window_s == secs else "cg-btn"
+            win_children.append(Button(label, id=f"cg-win-{secs}", classes=cls))
+        await content.mount(Horizontal(*win_children, classes="cg-row"))
+
+        signals_box = Vertical(id="cg-signals")
+        await content.mount(signals_box)
+
+        # Group signals by frame ID, one row per group, multiple buttons per row.
+        # Long messages may exceed the row width; the parent container scrolls.
+        by_fid: dict[int, list[tuple[int, str, str]]] = {}
+        for idx, (fid, sig_name, unit) in enumerate(self._graphable):
+            by_fid.setdefault(fid, []).append((idx, sig_name, unit))
+
+        for fid in sorted(by_fid):
+            try:
+                msg_name = self.db.get_message_by_frame_id(fid).name
+            except (KeyError, AttributeError):
+                msg_name = f"0x{fid:X}"
+            row_children: list = [
+                Static(f"{msg_name[:14]}:", classes="cg-row-label")
+            ]
+            for idx, sig_name, _unit in by_fid[fid]:
+                key = f"{fid}:{sig_name}"
+                cls = "cg-btn -on" if key in self._graph_signals else "cg-btn"
+                row_children.append(
+                    Button(sig_name[:18], id=f"cg-sig-{idx}", classes=cls)
+                )
+            await signals_box.mount(Horizontal(*row_children, classes="cg-row"))
+
+    def _refresh_charge_discharge(self) -> None:
+        """Periodic callback: record history then update table or chart."""
+        with self._lock:
+            snapshot = dict(self.latest_values)
+
+        if not self._trc_mode:
+            self._record_history(snapshot)
+
+        if self._graph_mode:
+            try:
+                chart = self.query_one("#cg-chart", Static)
+                chart.update(self._render_chart())
+            except Exception:
+                pass
+        else:
+            try:
+                table = self.query_one("#data-table", DataTable)
+                self._fill_dashboard(table, snapshot)
+            except Exception:
+                pass
+
     # ── BMS status view ──────────────────────────────────────────────────
 
     async def _show_bms_status(self) -> None:
@@ -1146,6 +1890,12 @@ class ThinkDiagApp(App):
 
     def action_quit(self) -> None:
         self._stop_can()
+        if self._trc_writer is not None:
+            try:
+                self._trc_writer.close()
+            except Exception:
+                pass
+            self._trc_writer = None
         self._disconnect_bus()
         self.exit()
 

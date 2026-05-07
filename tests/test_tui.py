@@ -1,5 +1,7 @@
 """Tests for the TUI module."""
 
+import time
+from collections import deque
 from pathlib import Path
 from unittest.mock import patch
 
@@ -287,3 +289,175 @@ class TestLiveDataButton:
                 )
 
 
+class TestChargeDischargeGraph:
+    """Tests for the graph helpers in the Charge/Discharge view."""
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    def test_build_graphable_signals_returns_numeric_only(self):
+        """Enums and 1-bit booleans should be excluded from graphable list."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        app.db = load_dbc()
+
+        graphable = app._build_graphable_signals()
+
+        assert len(graphable) > 0, "Expected at least some numeric signals"
+        # Every entry must be a real signal in CHARGE_DISCHARGE_IDS.
+        for fid, sig_name, _unit in graphable:
+            assert fid in CHARGE_DISCHARGE_IDS
+            msg = app.db.get_message_by_frame_id(fid)
+            sig = msg.get_signal_by_name(sig_name)
+            assert not sig.choices, f"{sig_name} is an enum and shouldn't be graphable"
+            assert sig.length > 1, f"{sig_name} is single-bit and shouldn't be graphable"
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    def test_record_history_appends_numeric_signals(self):
+        """_record_history should add a (timestamp, value) entry per graphable signal."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        app.db = load_dbc()
+
+        # Synthetic snapshot covering one charge/discharge frame.
+        snapshot = {
+            769: ("BMS_System_Data_0", {
+                "Battery_Voltage": 105.4,
+                "Battery_Current": -22.1,
+                "some_enum": "Charging",   # str — should be skipped
+                "is_active": True,         # bool — should be skipped
+            }),
+            999: ("Other_Frame", {"Voltage": 1.0}),  # not in CHARGE_DISCHARGE_IDS
+        }
+
+        app._record_history(snapshot)
+
+        assert "769:Battery_Voltage" in app._graph_history
+        assert "769:Battery_Current" in app._graph_history
+        assert "769:some_enum" not in app._graph_history
+        assert "769:is_active" not in app._graph_history
+        assert "999:Voltage" not in app._graph_history
+
+        v = app._graph_history["769:Battery_Voltage"]
+        assert len(v) == 1
+        ts, val = v[0]
+        assert val == 105.4
+        assert ts > 0
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    def test_record_history_throttles_duplicates(self):
+        """Two rapid calls should produce only one history entry."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        app.db = load_dbc()
+
+        snapshot = {769: ("BMS_System_Data_0", {"Battery_Voltage": 105.4})}
+        app._record_history(snapshot)
+        app._record_history(snapshot)
+
+        v = app._graph_history["769:Battery_Voltage"]
+        assert len(v) == 1, "Throttle should suppress samples within 0.25 s"
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    def test_render_chart_no_signals_selected(self):
+        """With no signals selected, the chart shows a placeholder hint."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        app.db = load_dbc()
+        app._graph_signals = set()
+        out = app._render_chart()
+        assert "No signals selected" in out
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    def test_render_chart_with_history(self):
+        """A signal with history should render a plotted line and current value."""
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        app.db = load_dbc()
+        app._graph_window_s = 60.0
+        app._graphable = app._build_graphable_signals()
+
+        # Synthetic ramp 0..19 spread evenly across the 60 s window.
+        now = app._trc_messages[-1].time_ms / 1000.0 if app._trc_messages else 1000.0
+        history = deque()
+        for i in range(20):
+            t = now - 60.0 + i * 3.0
+            history.append((t, float(i)))
+        app._graph_history["769:Battery_Voltage"] = history
+        app._graph_signals = {"769:Battery_Voltage"}
+
+        out = app._render_chart()
+
+        # Legend should show both message and signal names.
+        assert "Battery_Voltage" in out
+        assert "BMS_System_Data_0" in out
+        # Plot must contain the line marker character.
+        assert "●" in out
+        # Frame characters should be present.
+        assert "╭" in out and "╯" in out
+        # Current value should be shown (final ramp sample = 19.0).
+        assert "19.00" in out
+        # Time axis labels.
+        assert "now" in out
+        assert "-1m" in out  # -window label for 60 s
+        # Y axis: tick marker, top (max) and bottom (min) values, primary marker.
+        assert "┤" in out
+        assert "0.00" in out  # bottom-tick value (vmin = 0)
+        assert "◀ Y" in out
+
+    def test_format_window(self):
+        app = ThinkDiagApp()
+        app._graph_window_s = 30
+        assert app._format_window() == "30s"
+        app._graph_window_s = 60
+        assert app._format_window() == "1m"
+        app._graph_window_s = 300
+        assert app._format_window() == "5m"
+        app._graph_window_s = 3600
+        assert app._format_window() == "1h"
+
+
+class TestChargeDischargeView:
+    """Integration tests for the Charge/Discharge view in the running app."""
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_charge_discharge_starts_in_table_mode(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-charge")
+            await pilot.pause()
+
+            # Default: table view with a graph-toggle button.
+            app.query_one("#data-table", DataTable)
+            app.query_one("#cg-toggle", Button)
+            assert app._graph_mode is False
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_charge_discharge_toggle_to_graph(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-charge")
+            await pilot.pause()
+            await pilot.click("#cg-toggle")
+            await pilot.pause()
+
+            # Graph view: chart + window buttons present, no data table.
+            assert app._graph_mode is True
+            app.query_one("#cg-chart", Static)
+            app.query_one("#cg-win-60", Button)
+            with pytest.raises(Exception):
+                app.query_one("#data-table", DataTable)
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_charge_discharge_window_button_updates_state(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)) as pilot:
+            await pilot.click("#btn-charge")
+            await pilot.pause()
+            await pilot.click("#cg-toggle")
+            await pilot.pause()
+
+            await pilot.click("#cg-win-300")
+            await pilot.pause()
+
+            assert app._graph_window_s == 300.0
+            btn_300 = app.query_one("#cg-win-300", Button)
+            btn_60 = app.query_one("#cg-win-60", Button)
+            assert btn_300.has_class("-on")
+            assert not btn_60.has_class("-on")
