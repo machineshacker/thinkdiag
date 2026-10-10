@@ -13,6 +13,7 @@ from think_diag.can import (
     BMS_RESET_ID,
     BinarySerialBus,
     CANABLE_USB_PID,
+    CANABLE_USB_PID_CLONES,
     CANABLE_USB_VID,
     CANABLE_USB_VID_PID,
     TrcMessage,
@@ -126,6 +127,22 @@ class TestFindCanableDevices:
         assert CANABLE_USB_VID == 0x1A86
         assert CANABLE_USB_PID == 0x7523
         assert CANABLE_USB_VID_PID == "1a86:7523"
+
+    def test_matches_ch340_clone_pids(self):
+        """Common CH340/CH341 clone PIDs should also be detected."""
+        for pid in CANABLE_USB_PID_CLONES:
+            port = self._make_port("/dev/cu.usbserial-clone", CANABLE_USB_VID, pid)
+            with patch("think_diag.can.list_ports.comports", return_value=[port]):
+                devices = find_canable_devices()
+            assert len(devices) == 1
+            assert devices[0]["pid"] == f"{pid:04x}"
+
+    def test_skips_matching_pid_wrong_vendor(self):
+        """A CH340 PID under a different vendor ID should not match."""
+        port = self._make_port("/dev/cu.usbserial-other", 0x0403, 0x7523)
+        with patch("think_diag.can.list_ports.comports", return_value=[port]):
+            devices = find_canable_devices()
+        assert devices == []
 
     def test_real_device_detected(self):
         """Integration test: finds the physical CANable device when connected.

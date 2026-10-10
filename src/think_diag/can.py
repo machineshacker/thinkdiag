@@ -13,6 +13,10 @@ from serial.tools import list_ports
 CANABLE_USB_VID_PID = "1a86:7523"
 CANABLE_USB_VID = 0x1A86
 CANABLE_USB_PID = 0x7523
+# Other PIDs seen on CH340/CH341-family clones sold as "CANable" USB-CAN
+# adapters. All share the QinHeng (WCH) vendor ID above.
+CANABLE_USB_PID_CLONES = {0x5523, 0x7522}
+CANABLE_USB_PIDS = {CANABLE_USB_PID, *CANABLE_USB_PID_CLONES}
 CAN_BITRATE = 500_000
 
 
@@ -331,14 +335,17 @@ def list_serial_devices() -> list[dict[str, str]]:
 
 
 def find_canable_devices() -> list[dict[str, str]]:
-    """Detect CANable (CH340) devices on USB serial ports.
+    """Detect CANable (CH340-family) devices on USB serial ports.
 
+    Matches the QinHeng (WCH) vendor ID together with any known CH340/CH341
+    clone PID (see CANABLE_USB_PIDS), since boards sold as "CANable" adapters
+    commonly ship with slightly different PIDs depending on the clone.
     Uses pyserial's cross-platform port enumeration (works on Linux and macOS).
     Returns a list of dicts with keys: port, vid, pid, manufacturer, product.
     """
     devices = []
     for port_info in sorted(list_ports.comports(), key=lambda p: p.device):
-        if port_info.vid != CANABLE_USB_VID or port_info.pid != CANABLE_USB_PID:
+        if port_info.vid != CANABLE_USB_VID or port_info.pid not in CANABLE_USB_PIDS:
             continue
         devices.append({
             "port": port_info.device,
