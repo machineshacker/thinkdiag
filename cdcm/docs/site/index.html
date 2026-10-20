@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+html{color-scheme:light}
+:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0}
+img{max-width:100%}
+[hidden]{display:none!important}
+</style>
+<title>Think City CDCM</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+/* Layout: workshop-manual sheet. Sticky section index on the left at desktop width, one reading column, wide tables scroll in place. */
+:root{
+  --paper:#eef2f3; --sheet:#fbfcfc; --ink:#13212a; --muted:#52616b; --rule:#c9d3d8;
+  --accent:#0d5f86; --accent-soft:#dbe9f0; --warn:#9a5b00; --warn-soft:#f6ead6;
+  --fault:#a52a1f; --fault-soft:#f6dfdc; --ok:#2c6b3a; --code-bg:#e4eaed;
+  --f-display:"Barlow Condensed","Arial Narrow",Arial,sans-serif;
+  --f-body:"Source Sans 3","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  --f-mono:"JetBrains Mono",Consolas,"Liberation Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --paper:#0f171c; --sheet:#152027; --ink:#dfe7eb; --muted:#93a4ae; --rule:#2c3b44;
+  --accent:#6fb6db; --accent-soft:#183746; --warn:#e2a54a; --warn-soft:#3a2c14;
+  --fault:#f08a7f; --fault-soft:#3d1d1a; --ok:#7cc48c; --code-bg:#1c2a32; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --paper:#0f171c; --sheet:#152027; --ink:#dfe7eb; --muted:#93a4ae; --rule:#2c3b44;
+  --accent:#6fb6db; --accent-soft:#183746; --warn:#e2a54a; --warn-soft:#3a2c14;
+  --fault:#f08a7f; --fault-soft:#3d1d1a; --ok:#7cc48c; --code-bg:#1c2a32; color-scheme:dark}
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion: reduce){html{scroll-behavior:auto}}
+body{background:var(--paper);color:var(--ink);font:400 1.0625rem/1.6 var(--f-body);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+a{color:var(--accent);text-underline-offset:2px}
+a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.frame{max-width:1180px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:40px;padding-block:32px 64px}
+@media (max-width:900px){.frame{grid-template-columns:minmax(0,1fr);gap:0}}
+
+nav.index{position:sticky;top:calc(env(safe-area-inset-top,0px) + 24px);align-self:start;font-size:.95rem}
+nav.index .lbl{font:600 .78rem/1 var(--f-body);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-bottom:12px}
+nav.index ol{list-style:none;margin:0;padding:0;display:grid;gap:2px;border-left:2px solid var(--rule)}
+nav.index a{display:block;padding:4px 0 4px 14px;color:var(--ink);text-decoration:none;margin-left:-2px;border-left:2px solid transparent}
+nav.index a:hover{border-left-color:var(--accent);color:var(--accent)}
+nav.index .code{font:400 .78rem var(--f-mono);color:var(--muted);margin-right:6px}
+@media (max-width:900px){nav.index{position:static;margin-bottom:24px}
+  nav.index ol{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));border-left:0}
+  nav.index a{border-left:0;padding-left:0}}
+
+main{min-width:0}
+header.sheet-head{border-bottom:3px solid var(--ink);padding-bottom:18px;margin-bottom:28px;display:grid;gap:10px}
+.doc-meta{display:flex;flex-wrap:wrap;gap:6px 18px;font:400 .82rem var(--f-mono);color:var(--muted)}
+h1{font:700 clamp(2.4rem,6vw,3.6rem)/1 var(--f-display);letter-spacing:.01em;margin:0;text-transform:uppercase;text-wrap:balance}
+h1 small{display:block;font:500 clamp(1.05rem,2.4vw,1.35rem)/1.3 var(--f-body);text-transform:none;color:var(--muted);margin-top:8px;letter-spacing:0}
+h2{font:700 1.9rem/1.1 var(--f-display);text-transform:uppercase;letter-spacing:.02em;margin:0 0 14px;display:flex;gap:12px;align-items:baseline;text-wrap:balance}
+h2 .sec{font:600 .9rem var(--f-mono);color:var(--accent);letter-spacing:0}
+h3{font:600 1.3rem/1.2 var(--f-display);letter-spacing:.02em;text-transform:uppercase;margin:26px 0 8px;color:var(--ink)}
+p,li{max-width:68ch}
+section{padding-block:30px;border-top:1px solid var(--rule)}
+section:first-of-type{border-top:0;padding-top:0}
+code,kbd{font:400 .88em var(--f-mono);background:var(--code-bg);padding:1px 5px;border-radius:3px}
+.mono{font-family:var(--f-mono)}
+.muted{color:var(--muted)}
+
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0;border:1px solid var(--rule);background:var(--sheet)}
+.facts div{padding:12px 14px;border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);margin:0 -1px -1px 0}
+.facts dt{font:600 .74rem var(--f-body);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.facts dd{margin:2px 0 0;font:600 1rem/1.35 var(--f-body)}
+.facts dd .mono{font-weight:400;font-size:.92rem}
+
+.bulletin{border:2px solid var(--fault);background:var(--fault-soft);padding:18px 20px;display:grid;gap:10px;margin-block:8px 18px}
+.bulletin .tag{font:700 .78rem var(--f-body);letter-spacing:.14em;text-transform:uppercase;color:var(--fault)}
+.bulletin h3{margin:0;font-size:1.5rem}
+.bulletin p{margin:0}
+.note{border-left:4px solid var(--warn);background:var(--warn-soft);padding:12px 16px;margin-block:14px}
+.note strong:first-child{color:var(--warn)}
+.info{border-left:4px solid var(--accent);background:var(--accent-soft);padding:12px 16px;margin-block:14px}
+
+.steps{counter-reset:s;list-style:none;padding:0;margin:12px 0;display:grid;gap:12px}
+.steps>li{counter-increment:s;display:grid;grid-template-columns:2.2rem minmax(0,1fr);gap:10px;max-width:none}
+.steps>li::before{content:counter(s);font:700 1.4rem/1.6rem var(--f-display);color:var(--sheet);background:var(--ink);text-align:center;height:1.8rem;border-radius:2px}
+.steps>li>div{min-width:0}
+
+.scroll{overflow-x:auto;margin-block:12px;border:1px solid var(--rule);background:var(--sheet)}
+table{border-collapse:collapse;width:100%;font-size:.95rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;vertical-align:top;padding:7px 10px;border-bottom:1px solid var(--rule)}
+th{font:600 .76rem var(--f-body);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);background:var(--code-bg);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.mono,td code{white-space:nowrap}
+.pill{display:inline-block;font:600 .72rem/1.5 var(--f-body);letter-spacing:.06em;text-transform:uppercase;padding:0 7px;border-radius:2px;border:1px solid currentColor;white-space:nowrap}
+.pill.fault{color:var(--fault)} .pill.warn{color:var(--warn)} .pill.ok{color:var(--ok)} .pill.acc{color:var(--accent)}
+
+.frame-cmd{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;background:var(--code-bg);border:1px solid var(--rule);padding:10px 12px;margin-block:8px;font-family:var(--f-mono)}
+.frame-cmd .dir{font:700 .75rem var(--f-body);letter-spacing:.1em;color:var(--muted);min-width:2rem}
+.frame-cmd .id{color:var(--accent);font-weight:600}
+.frame-cmd .bytes{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+pre{background:var(--code-bg);border:1px solid var(--rule);padding:12px 14px;overflow-x:auto;font:400 .86rem/1.5 var(--f-mono);margin-block:10px;position:relative}
+pre code{background:none;padding:0;font-size:inherit}
+.copy{font:600 .72rem var(--f-body);letter-spacing:.08em;text-transform:uppercase;border:1px solid var(--rule);background:var(--sheet);color:var(--ink);padding:4px 9px;cursor:pointer;border-radius:2px}
+.copy:hover{border-color:var(--accent);color:var(--accent)}
+.pre-wrap{position:relative}
+.pre-wrap .copy{position:absolute;top:8px;right:8px}
+
+figure{margin:16px 0;background:var(--sheet);border:1px solid var(--rule);padding:14px}
+figcaption{font-size:.9rem;color:var(--muted);margin-top:8px;max-width:68ch}
+.wave-wrap{overflow-x:auto}
+svg.wave{display:block;min-width:640px;width:100%;height:auto}
+.wave .wl{font:600 15px var(--f-body);fill:var(--ink)}
+.wave .ws{font:400 13px var(--f-mono);fill:var(--muted)}
+.wave .wt{font:400 12px var(--f-mono);fill:var(--muted)}
+.wave .wbase{stroke:var(--rule);stroke-dasharray:3 4;fill:none}
+.wave .wtick{stroke:var(--muted);fill:none}
+.wave .wv{fill:none;stroke-width:2.4;stroke-linejoin:miter}
+.wave .ok{stroke:var(--ok)} .wave .warn{stroke:var(--warn)} .wave .fault{stroke:var(--fault)}
+
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.two>*{min-width:0}
+.conn{border:1px solid var(--rule);background:var(--sheet)}
+.conn h4{margin:0;padding:10px 12px;font:700 1.1rem var(--f-display);letter-spacing:.04em;text-transform:uppercase;background:var(--ink);color:var(--sheet)}
+.conn table{font-size:.9rem}
+.conn td:first-child{font-family:var(--f-mono);width:3rem;color:var(--accent);font-weight:600}
+.src{font-size:.85rem;color:var(--muted)}
+pre.mermaid{background:var(--sheet);text-align:center}
+footer{border-top:3px solid var(--ink);margin-top:20px;padding-top:14px;font-size:.88rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="frame">
+<nav class="index" aria-label="Sections">
+  <div class="lbl">Contents</div>
+  <ol>
+    <li><a href="#overview"><span class="code">01</span>Overview</a></li>
+    <li><a href="#fault"><span class="code">02</span>Contactor fault</a></li>
+    <li><a href="#connection"><span class="code">03</span>Connection</a></li>
+    <li><a href="#operation"><span class="code">04</span>Operation</a></li>
+    <li><a href="#heater"><span class="code">05</span>Heater interface</a></li>
+    <li><a href="#vcan"><span class="code">06</span>Vehicle CAN</a></li>
+    <li><a href="#ccan"><span class="code">07</span>Climate CAN</a></li>
+    <li><a href="#diag"><span class="code">08</span>Diagnostics</a></li>
+    <li><a href="#flash"><span class="code">09</span>Flashing</a></li>
+    <li><a href="#memory"><span class="code">10</span>Memory map</a></li>
+    <li><a href="#firmware"><span class="code">11</span>Disassembly</a></li>
+    <li><a href="#tools"><span class="code">12</span>Tools</a></li>
+    <li><a href="#versions"><span class="code">13</span>SW versions</a></li>
+    <li><a href="#open"><span class="code">14</span>Open questions</a></li>
+  </ol>
+</nav>
+
+<main>
+<header class="sheet-head">
+  <div class="doc-meta"><span>Module: CDCM R2.1</span><span>Firmware: SW 0x0F / HW 0x02</span><span>Label: CDCM 0.8.5</span><span>Rev: Oct 2026</span></div>
+  <h1>Think City CDCM<small>Climate and Defrost Control Module: operation, wiring, CAN, diagnostics and firmware notes</small></h1>
+</header>
+
+<section id="overview">
+<h2><span class="sec">01</span>Overview</h2>
+<p>The CDCM runs cabin heating, demisting and the optional AC on the Think City (A306). It reads the heater knob, blower switch and demist switches, drives the heated screens and the HV heater, and runs the AC compressor inverter over a private CAN bus. It reports to the rest of the car on vehicle CAN. On cars with the HV heater it can also <strong>ask the BMS to open the contactors</strong>, which is why a faulty CDCM can stop the car from driving.</p>
+<p>Everything on this page comes from disassembling the module's flash dump and checking the result against CAN traces, the vehicle DBC and the A306 MY2011 wiring diagrams. Key routines were also run in an emulator to confirm their behaviour.</p>
+<dl class="facts">
+  <div><dt>MCU</dt><dd>PIC18F4580 <span class="mono">8 MHz × PLL = 32 MHz</span></dd></div>
+  <div><dt>Vehicle CAN</dt><dd>Internal ECAN <span class="mono">500 kbit/s, 11-bit</span></dd></div>
+  <div><dt>Climate CAN</dt><dd>MCP2515 via SPI <span class="mono">500 kbit/s</span></dd></div>
+  <div><dt>Output driver</dt><dd>MCZ33879, 8 switched outputs</dd></div>
+  <div><dt>External EEPROM</dt><dd>25LC640 <span class="muted">(not used by SW 0x0F)</span></dd></div>
+  <div><dt>Location</dt><dd>Passenger side of the heater box, 3 screws</dd></div>
+  <div><dt>Fuses</dt><dd>F19 and F37, Mini 5 A</dd></div>
+  <div><dt>Firmware size</dt><dd><span class="mono">10 KB app + 1.2 KB bootloader</span></dd></div>
+</dl>
+</section>
+
+<section id="fault">
+<h2><span class="sec">02</span>Contactor fault with the CDCM connected</h2>
+<div class="bulletin">
+  <span class="tag">Known fault · PTC HV missing latch</span>
+  <h3>Car drives with the CDCM unplugged, faults out when it is connected</h3>
+  <p>Typical active errors: <code>CDCM_Error.PTCHVMissing = 1</code>, <code>CDCM_PTC.PTC_FuelCutOff = Terminate Fuel</code>, <code>BMS_Contactor_Conditions_Code = 43 (PTC Heater Fault)</code>, <code>BMS_Highest_Err_Reason = 5</code>, <code>Remote_Comm_Fault = 1</code>.</p>
+</div>
+
+<h3>Cause</h3>
+<p>The CDCM keeps a fault latch in byte <code>0x0A</code> of the PIC's internal data EEPROM. When it is <code>0x01</code>, the module reports <code>PTCHVMissing</code> on 0x409 and sends <code>PTC_FuelCutOff = 1 "Terminate Fuel"</code> on 0x045 every 100 ms from power-up. The BMS responds by opening the contactors. Unplugging the CDCM removes the request, so the car drives.</p>
+<p>The latch is written when the HV heater reports <em>HV missing</em> on its fault line twice in a row (see <a href="#heater">heater interface</a>). It survives power cycles. The only thing in the firmware that clears it is one diagnostic request.</p>
+
+<h3>Clearing the latch</h3>
+<ol class="steps">
+  <li><div>Connect a CAN adapter to vehicle CAN at 500 kbit/s (diagnostic connector pins 6 H / 14 L). Key on, so the CDCM is powered. HV does not need to be up.</div></li>
+  <li><div>Send the clear request:
+    <div class="frame-cmd"><span class="dir">TX</span><span class="id">0x776</span><span class="bytes">03 14 FF 00 00 00 00 00</span><button class="copy" type="button" data-copy="776#0314FF0000000000">Copy</button></div>
+    <span class="muted">KWP2000 ClearDiagnosticInformation, all groups. No session or security access needed. Bytes 4 to 7 are ignored.</span></div></li>
+  <li><div>Expect the positive response:
+    <div class="frame-cmd"><span class="dir">RX</span><span class="id">0x77E</span><span class="bytes">03 54 FF 00 00 00 00 00</span></div>
+    <span class="muted">Any other request gets <code>03 7F &lt;service&gt; 22</code> (conditions not correct).</span></div></li>
+  <li><div>Check 0x409 byte 5 bit 4 is now 0 and 0x045 byte 0 reads <code>0x40</code> (FuelCutOff = 2, normal).</div></li>
+  <li><div>Put the car in Run and watch 0x045 and 0x409 for about 10 seconds. The CDCM tests the heater's HV input as soon as the contactors close.</div></li>
+</ol>
+<div class="pre-wrap"><pre><code>python cdcm_tool.py --interface seeedstudio --channel /dev/tty.usbserial-10 clear-latch</code></pre><button class="copy" type="button">Copy</button></div>
+
+<div class="note"><strong>If the fault comes back:</strong> the heater itself is reporting that it sees no HV while the contactors are closed. Check the heater's HV feed (from the PCU, connector A13 J10P pins 1 and 2, wires HTR3 and HTR4, 4 mm²), its fuse in the PCU, the heater connector, and the heater. Each re-latch opens the contactors again.</div>
+<div class="info"><strong>No CAN adapter?</strong> The latch can also be cleared over ICSP. Read the PIC, set data-EEPROM byte 0x0A to 0x00 (<code>cdcm_tool.py patch-eeprom</code> does this on a hex file), and program the EEPROM back.</div>
+</section>
+
+<section id="connection">
+<h2><span class="sec">03</span>Connection</h2>
+<p>The CDCM has two connectors. Pin names are from the A306 MY2011 pre-series circuit diagram (sheet 541.0050.S, "Heater"). The right-hand column is the firmware signal each pin most likely feeds, based on the MCU's I/O use. Production cars may differ from the pre-series drawing. Check against your car.</p>
+<div class="two">
+  <div class="conn"><h4>A716 · CTV8 · 12 pin</h4>
+  <div class="scroll" style="margin:0;border:0"><table>
+    <thead><tr><th>Pin</th><th>Drawing name</th><th>Firmware</th></tr></thead>
+    <tbody>
+    <tr><td>1</td><td>Heat req</td><td>HeaterEnable output (heater PWM)</td></tr>
+    <tr><td>2</td><td>A/C pressure sensor input</td><td>AN1</td></tr>
+    <tr><td>3</td><td>R WDD and mir defr output</td><td>RearDemist output</td></tr>
+    <tr><td>4</td><td>R WDD and mir defr SW</td><td>RD6 rear demist switch</td></tr>
+    <tr><td>5</td><td>A/C req</td><td>AN6 AC request</td></tr>
+    <tr><td>6</td><td>Fluid htr fault input</td><td>AN5 heater feedback line</td></tr>
+    <tr><td>7</td><td>0V pot output</td><td>knob pot</td></tr>
+    <tr><td>8</td><td>12V cont supply in</td><td>permanent 12 V</td></tr>
+    <tr><td>9</td><td>5V pot supply</td><td>knob pot</td></tr>
+    <tr><td>10</td><td>Wake up from RACU</td><td>AN7 WakeUp</td></tr>
+    <tr><td>11</td><td>Vehicle CAN L</td><td>ECAN</td></tr>
+    <tr><td>12</td><td>Vehicle CAN H</td><td>ECAN</td></tr>
+    </tbody></table></div></div>
+  <div class="conn"><h4>A717 · CTV8A · 16 pin</h4>
+  <div class="scroll" style="margin:0;border:0"><table>
+    <thead><tr><th>Pin</th><th>Drawing name</th><th>Firmware</th></tr></thead>
+    <tbody>
+    <tr><td>1</td><td>FR WDD defr out 2</td><td>FrontDemist2 output</td></tr>
+    <tr><td>2</td><td>FR WDD defr out 1</td><td>FrontDemist1 output</td></tr>
+    <tr><td>3</td><td>Evap temp sen −</td><td>AN2 NTC</td></tr>
+    <tr><td>4</td><td>Evap temp sen +</td><td>AN2 NTC</td></tr>
+    <tr><td>5</td><td>Cndsr fan rly</td><td>CondenserFan output</td></tr>
+    <tr><td>6</td><td>FR WDD defr SW</td><td>RD7 front demist switch</td></tr>
+    <tr><td>7</td><td>A/C cmpr temp sen</td><td><span class="muted">not read by SW 0x0F</span></td></tr>
+    <tr><td>8</td><td>A/C press sen</td><td>sensor supply, AN8 ref</td></tr>
+    <tr><td>9</td><td>12V supply INV</td><td>InverterSupply output</td></tr>
+    <tr><td>10</td><td>INV CAN L</td><td>Climate CAN</td></tr>
+    <tr><td>11</td><td>INV CAN H</td><td>Climate CAN</td></tr>
+    <tr><td>12</td><td>Key run</td><td>AN4 KeyRun</td></tr>
+    <tr><td>13</td><td>H voltage req</td><td>HVRequest output</td></tr>
+    <tr><td>14</td><td>Blower forced LW spd</td><td>ForcedBlower output</td></tr>
+    <tr><td>15</td><td>Blower voltage sen</td><td>AN3 blower speed</td></tr>
+    <tr><td>16</td><td>GND</td><td></td></tr>
+    </tbody></table></div></div>
+</div>
+<p class="src">The vehicle-CAN block diagram on sheet 2 of the same drawing set shows CDCM CAN on "pin 19 H / 18 L", which does not match the 12-pin A716. Treat sheet 9 (above) as the more detailed source, and confirm on the car.</p>
+
+<h3>MCU pin use</h3>
+<div class="scroll"><table>
+<thead><tr><th>Pin</th><th>Use</th><th>Pin</th><th>Use</th></tr></thead>
+<tbody>
+<tr><td class="mono">RA0 / AN0</td><td>heater knob</td><td class="mono">RC2</td><td>condenser fan PWM (30 ms period)</td></tr>
+<tr><td class="mono">RA1 / AN1</td><td>AC pressure signal</td><td class="mono">RC3 / RC4 / RC5 / RC7</td><td>MCP2515 SPI: SCK / MISO / MOSI / CS</td></tr>
+<tr><td class="mono">RA2 / AN2</td><td>evaporator NTC</td><td class="mono">RC6</td><td>pulsed before MCP2515 init (reset?)</td></tr>
+<tr><td class="mono">RA3 / AN3</td><td>blower switch ladder, speed 0–4</td><td class="mono">RD0 / RD1 / RD2</td><td>second SPI bus: SCK / MOSI / MISO</td></tr>
+<tr><td class="mono">RA4</td><td>on when the condenser fan logic runs</td><td class="mono">RD3 / RD5</td><td>MCZ33879 CS / enable</td></tr>
+<tr><td class="mono">RA5 / AN4</td><td>KeyRun (also 12 V measurement)</td><td class="mono">RD4</td><td>25LC640 CS (unused)</td></tr>
+<tr><td class="mono">RB0</td><td>MCP2515 interrupt</td><td class="mono">RD6 / RD7</td><td>rear / front demist switch (active low)</td></tr>
+<tr><td class="mono">RB1 / AN8</td><td>5 V sensor supply reference</td><td class="mono">RE0 / AN5</td><td>heater fault line</td></tr>
+<tr><td class="mono">RB2 / RB3</td><td>vehicle CAN TX / RX</td><td class="mono">RE1 / AN6</td><td>AC request</td></tr>
+<tr><td class="mono">RB4 / RB5</td><td>high during CAN init (transceiver standby?)</td><td class="mono">RE2 / AN7</td><td>WakeUp; 12 V = min(AN4, AN7)</td></tr>
+<tr><td class="mono">RB6</td><td>factory test enable (also ICSP PGC)</td><td class="mono">RB7</td><td>power hold (also ICSP PGD)</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="operation">
+<h2><span class="sec">04</span>Operation</h2>
+<h3>Operating state</h3>
+<p>The CDCM reports its state as <code>CDCMOperationState</code> in 0x408. It follows the BMS: "discharge enabled" (0x303 byte 4 bit 2) means Run, and "charge enabled" (0x305 byte 3 bit 0) means Charge. Limphome means the PCU's DC/DC is off.</p>
+<pre class="mermaid">
+stateDiagram-v2
+  direction LR
+  StartUp --> On: KeyRun or WakeUp (after 100 ms)
+  On --> Run: BMS discharge enabled
+  On --> Charge: WakeUp, no discharge
+  Run --> Limphome: DC/DC off
+  Limphome --> Run: DC/DC on
+  Run --> On: discharge disabled
+  Limphome --> On: discharge disabled
+  Charge --> Run: KeyRun, charge ended
+  On --> Shutdown: KeyRun off
+  Run --> Shutdown: KeyRun off
+  Limphome --> Shutdown: KeyRun off
+  Charge --> Shutdown: WakeUp off
+  Shutdown --> StartUp: power hold released
+</pre>
+
+<h3>Heating</h3>
+<ul>
+  <li>Heat is requested when the knob is at 29 % or more (63 % or more with the AC switch on). It switches off below 24 % (57 % with AC).</li>
+  <li>Element count comes from PCU ambient temperature (0x263): 5 above 0 °C; between −25 °C and 0 °C, 4 for the first minute and then 5; 4 below −25 °C. Off at 27.5 °C ambient or above.</li>
+  <li>Heat is only allowed in Run or Limphome, with the blower on, BMS depth of discharge below 96 %, and the BMS, VCU and PCU all reporting "PTC ready" (0x305, 0x440, 0x264). If any of these is missing, 0x409 shows BMSSWNotReady, VCUSWNotReady or PCUSWNotReady.</li>
+</ul>
+<h3>Demisting</h3>
+<ul>
+  <li>Rear switch: toggles the heated rear window and mirrors, which switch off after 14 minutes.</li>
+  <li>Front switch: first press turns on stage 1 for 14 minutes, second press stage 2 for 4 minutes, third press off.</li>
+  <li>Both need Run and depth of discharge below 96 %.</li>
+</ul>
+<h3>Air conditioning (option)</h3>
+<ul>
+  <li>Compressor demand (0–100 %) comes from a control loop on evaporator temperature versus a target set by the knob. It is sent to the inverter as a speed request on Climate CAN 0x410.</li>
+  <li>Needs the AC switch, Run state, AC pressure sensor in range, depth of discharge below 96 %, no inverter fault and no crash signal from the airbag module (0x023).</li>
+  <li>The condenser fan duty (0 to 6 of 6) follows AC pressure and vehicle speed.</li>
+</ul>
+<h3>Outputs</h3>
+<p>The MCZ33879 drives eight outputs: RearDemist, HeaterEnable, FrontDemist1, FrontDemist2, CondenserFan, ForcedBlower, HVRequest, InverterSupply. Open and short circuit faults are debounced and reported in 0x409 bytes 0 and 1. ForcedBlower and HVRequest are only driven by the factory test in this firmware. Many cars report FrontDemist1/2 open circuit (<code>0x409 byte 0 = 0x18</code>), which suggests front screen heating is not fitted on them.</p>
+</section>
+
+<section id="heater">
+<h2><span class="sec">05</span>Heater interface</h2>
+<p>The HV heater (drawn as E4 "Fluid heater") is not on CAN. The CDCM drives it with a wired PWM signal and the heater replies with pulse codes on its fault line.</p>
+<ul>
+  <li><strong>Command, A716-1 "Heat req":</strong> pulsed with a 1 second period. The duty is 10 % per step of <code>PTCControlStatus</code>: 10 % = monitor HV only, 20–60 % = 1 to 5 elements.</li>
+  <li><strong>Feedback, A716-6 "Fluid htr fault input":</strong> read as an analogue input. Low is below about 0.65 V, high above about 1.0 V. A code counts only when it is seen twice in a row.</li>
+</ul>
+<figure>
+<div class="wave-wrap"><svg class="wave" viewBox="0 0 980 330" role="img" aria-label="PTC heater feedback pulse codes on a 0 to 1000 millisecond scale"><text x="0" y="42" class="wl">No problem</text><text x="0" y="60" class="ws">400 ms low · 100 ms high</text><line x1="210" y1="58" x2="960.0" y2="58" class="wbase"/><polyline points="210.0,58 510.0,58 510.0,28 585.0,28 585.0,58 885.0,58 885.0,28 960.0,28" class="wv ok"/><text x="0" y="112" class="wl">Other failure</text><text x="0" y="130" class="ws">200 ms low · 100 ms high</text><line x1="210" y1="128" x2="960.0" y2="128" class="wbase"/><polyline points="210.0,128 360.0,128 360.0,98 435.0,98 435.0,128 585.0,128 585.0,98 660.0,98 660.0,128 810.0,128 810.0,98 885.0,98 885.0,128 960.0,128" class="wv warn"/><text x="0" y="182" class="wl">HV missing  (latches)</text><text x="0" y="200" class="ws">50 ms low · 50 ms high</text><line x1="210" y1="198" x2="960.0" y2="198" class="wbase"/><polyline points="210.0,198 247.5,198 247.5,168 285.0,168 285.0,198 322.5,198 322.5,168 360.0,168 360.0,198 397.5,198 397.5,168 435.0,168 435.0,198 472.5,198 472.5,168 510.0,168 510.0,198 547.5,198 547.5,168 585.0,168 585.0,198 622.5,198 622.5,168 660.0,168 660.0,198 697.5,198 697.5,168 735.0,168 735.0,198 772.5,198 772.5,168 810.0,168 810.0,198 847.5,198 847.5,168 885.0,168 885.0,198 922.5,198 922.5,168 960.0,168" class="wv fault"/><text x="0" y="252" class="wl">Line open / shorted</text><text x="0" y="270" class="ws">no edges for 2 s</text><line x1="210" y1="268" x2="960.0" y2="268" class="wbase"/><polyline points="210.0,268 960.0,268" class="wv warn"/><line x1="210.0" y1="300" x2="210.0" y2="306" class="wtick"/><text x="210.0" y="322" class="wt" text-anchor="middle">0</text><line x1="285.0" y1="300" x2="285.0" y2="306" class="wtick"/><text x="285.0" y="322" class="wt" text-anchor="middle">100</text><line x1="360.0" y1="300" x2="360.0" y2="306" class="wtick"/><text x="360.0" y="322" class="wt" text-anchor="middle">200</text><line x1="435.0" y1="300" x2="435.0" y2="306" class="wtick"/><text x="435.0" y="322" class="wt" text-anchor="middle">300</text><line x1="510.0" y1="300" x2="510.0" y2="306" class="wtick"/><text x="510.0" y="322" class="wt" text-anchor="middle">400</text><line x1="585.0" y1="300" x2="585.0" y2="306" class="wtick"/><text x="585.0" y="322" class="wt" text-anchor="middle">500</text><line x1="660.0" y1="300" x2="660.0" y2="306" class="wtick"/><text x="660.0" y="322" class="wt" text-anchor="middle">600</text><line x1="735.0" y1="300" x2="735.0" y2="306" class="wtick"/><text x="735.0" y="322" class="wt" text-anchor="middle">700</text><line x1="810.0" y1="300" x2="810.0" y2="306" class="wtick"/><text x="810.0" y="322" class="wt" text-anchor="middle">800</text><line x1="885.0" y1="300" x2="885.0" y2="306" class="wtick"/><text x="885.0" y="322" class="wt" text-anchor="middle">900</text><line x1="960.0" y1="300" x2="960.0" y2="306" class="wtick"/><text x="960.0" y="322" class="wt" text-anchor="middle">1000</text><line x1="210" y1="300" x2="960.0" y2="300" class="wtick"/><text x="202" y="322" class="wt" text-anchor="end">ms</text></svg></div>
+<figcaption>Feedback codes drawn to scale over one second. The green and amber codes clear or set non-latching errors. The red code sets the EEPROM latch described in section 02.</figcaption>
+</figure>
+<div class="scroll"><table>
+<thead><tr><th>Low</th><th>High</th><th>PTCFeedbackStatus</th><th>CDCM action</th></tr></thead>
+<tbody>
+<tr><td class="mono">≈400 ms</td><td class="mono">≈100 ms</td><td>0 No problem</td><td><span class="pill ok">clear</span> clears PTCOtherError and PTCCommunicationBroken</td></tr>
+<tr><td class="mono">≈200 ms</td><td class="mono">≈100 ms</td><td>2 Other failure</td><td><span class="pill warn">not latched</span> PTCOtherError, heater off</td></tr>
+<tr><td class="mono">≈50 ms</td><td class="mono">≈50 ms</td><td>1 HV missing</td><td><span class="pill fault">latched</span> PTCHVMissing, EEPROM[0x0A] = 1, FuelCutOff = Terminate</td></tr>
+<tr><td class="mono" colspan="2">no edges for 2 s, three times</td><td>3 Line shorted or open</td><td><span class="pill warn">not latched</span> PTCCommunicationBroken, FuelCutOff = 0</td></tr>
+</tbody></table></div>
+<div class="note"><strong>The heater is tested even with the heat off.</strong> Whenever the BMS reports discharge or charge enabled and no heat is requested, the CDCM commands "Monitor HV" (10 % duty) so the heater checks its HV input. A real HV fault at the heater therefore latches within a few seconds of the contactors closing. This shows up in traces as <code>0x045 PTCControlStatus = 1</code> during key-on.</div>
+</section>
+
+<section id="vcan">
+<h2><span class="sec">06</span>Vehicle CAN</h2>
+<p>500 kbit/s, 11-bit IDs. Signal positions match <code>ThinkCity.dbc</code> except where noted.</p>
+<h3>Transmitted</h3>
+<div class="scroll"><table>
+<thead><tr><th>ID</th><th>Name</th><th>Period</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x045</td><td>CDCM_PTC</td><td class="mono">100 ms</td><td>byte 0 bits 6–5 <strong>PTC_FuelCutOff</strong> (0 comm broken, 1 terminate, 2 normal); byte 2 heater on, vent fan speed, PTCControlStatus; byte 3 PTCFeedbackStatus. PTCElectricalPower is always 0. The DBC says 200 ms; traces show 100 ms.</td></tr>
+<tr><td class="mono">0x408</td><td>CDCM_Status</td><td class="mono">500 ms</td><td>SW version, HW version, state + AC present, inputs, outputs, evaporator temperature, 12 V supply, knob %</td></tr>
+<tr><td class="mono">0x409</td><td>CDCM_Error</td><td class="mono">500 ms</td><td>bytes 0/1 output open/short; byte 2 evaporator sensor and knob range; byte 4 bit 7 AC inverter absent (not in DBC); byte 5 SW-not-ready flags and <strong>PTCHVMissing</strong> (bit 4), PTCCommunicationBroken (bit 3), PTCOtherError (bit 2)</td></tr>
+<tr><td class="mono">0x40B</td><td>CDCM_ACStatus</td><td class="mono">500 ms</td><td>inverter set and actual rpm, AC pressure, AC power, fan PWM, error bits. Byte 5: bit 4 inverter absent, bit 5 pressure sensor fault, bits 3–2 inverter status</td></tr>
+<tr><td class="mono">0x77E</td><td>diag response</td><td>on request</td><td>see <a href="#diag">diagnostics</a></td></tr>
+<tr><td class="mono">0x031</td><td>CCP DTO</td><td>on request</td><td>see <a href="#diag">diagnostics</a></td></tr>
+<tr><td class="mono">0x7CF</td><td>gateway</td><td>on receipt</td><td>copy of Climate CAN 0x7CF</td></tr>
+</tbody></table></div>
+<h3>Received</h3>
+<div class="scroll"><table>
+<thead><tr><th>ID</th><th>Name</th><th>Used for</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x023</td><td>RCM_Event</td><td>crash fuel cut-off stops the compressor</td></tr>
+<tr><td class="mono">0x030</td><td>CCP CRO</td><td>calibration protocol commands</td></tr>
+<tr><td class="mono">0x263</td><td>PCU_Information_0</td><td>ambient temperature (byte 2), vehicle speed (byte 5)</td></tr>
+<tr><td class="mono">0x264</td><td>PCU_Information_1</td><td>PCUPTCReady (byte 6 bit 5)</td></tr>
+<tr><td class="mono">0x301</td><td>BMS_System_Data_0</td><td>depth of discharge (bytes 4–5)</td></tr>
+<tr><td class="mono">0x303</td><td>BMS_System_Data_2</td><td>sys_dischargeEN (byte 4 bit 2): Run. Lost for 1 s means not Run</td></tr>
+<tr><td class="mono">0x305</td><td>BMS_System_Data_4</td><td>BatteryChargeEN (byte 3 bit 0), BMSPTCReady (byte 7 bit 7)</td></tr>
+<tr><td class="mono">0x310</td><td>PCU_Master_Command</td><td>DC_DC_Status (byte 2 bit 1): Run or Limphome</td></tr>
+<tr><td class="mono">0x400</td><td>RAC_HVAC_Functions</td><td>stored but never used (no remote climate in SW 0x0F)</td></tr>
+<tr><td class="mono">0x440</td><td>VCU_Status</td><td>VCUPTCReady (byte 4 bit 6)</td></tr>
+<tr><td class="mono">0x776</td><td>Diagnostic_CDCM</td><td>diagnostic requests</td></tr>
+<tr><td class="mono">0x7C7</td><td>not in DBC</td><td>forwarded to Climate CAN</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="ccan">
+<h2><span class="sec">07</span>Climate CAN</h2>
+<p>A private bus on A717 pins 11 (H) and 10 (L), drawn as "Inverter CAN". The only device on it appears to be the AC compressor inverter. A DBC for this bus, <code>CDCM_ClimateCAN.dbc</code>, is in the project files.</p>
+<div class="scroll"><table>
+<thead><tr><th>ID</th><th>Direction</th><th>Period</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x07D</td><td>CDCM → INV</td><td class="mono">20 ms</td><td>constant <code>00 00 00 00 00 00 03 42</code>, likely a keep-alive</td></tr>
+<tr><td class="mono">0x410</td><td>CDCM → INV</td><td class="mono">50 ms</td><td>byte 2 bit 6 compressor enable, byte 6 speed request ×60 rpm, byte 7 = 30</td></tr>
+<tr><td class="mono">0x2FE / 0x2FF</td><td>CDCM →</td><td class="mono">400 ms each</td><td>AC controller debug values: demand, timers, evaporator temperature and target, knob, pressure, fan, state</td></tr>
+<tr><td class="mono">0x439</td><td>INV → CDCM</td><td></td><td>status (byte 0 bits 1–0), actual rpm ×60 (byte 1), power 0.1 kW (byte 2). Missing for 5 s means inverter absent</td></tr>
+<tr><td class="mono">0x7C7 / 0x7CF</td><td>gateway</td><td></td><td>vehicle-CAN 0x7C7 is copied to the inverter; its 0x7CF reply is copied back. A tester on the OBD port can reach the inverter this way.</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="diag">
+<h2><span class="sec">08</span>Diagnostics</h2>
+<h3>Diagnostic request on 0x776</h3>
+<p>The CDCM supports one service: ClearDiagnosticInformation <code>03 14 FF 00</code>, which clears the HV-missing latch (section 02). Every other request gets the negative response <code>03 7F &lt;service&gt; 22</code>. There is no read-DTC service. Use the 0x409 and 0x045 broadcasts to see faults.</p>
+
+<h3>CAN Calibration Protocol (CCP 2.1)</h3>
+<p>CRO <code>0x030</code>, DTO <code>0x031</code>, station address <code>0x0000</code>. Response frames start <code>FF &lt;error&gt; &lt;counter&gt;</code>.</p>
+<div class="scroll"><table>
+<thead><tr><th>Code</th><th>Command</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x01</td><td>CONNECT</td><td>station address bytes 2–3 = 00 00</td></tr>
+<tr><td class="mono">0x1B</td><td>GET_CCP_VERSION</td><td>replies 2.1</td></tr>
+<tr><td class="mono">0x17</td><td>EXCHANGE_ID</td><td>resource and protection mask 0x40 (programming)</td></tr>
+<tr><td class="mono">0x12</td><td>GET_SEED</td><td>resource 0x40, at most 10 seeds per power cycle</td></tr>
+<tr><td class="mono">0x13</td><td>UNLOCK</td><td>key from the algorithm below</td></tr>
+<tr><td class="mono">0x02</td><td>SET_MTA</td><td>16-bit address in bytes 6–7; MTA 0, extension 0</td></tr>
+<tr><td class="mono">0x0E</td><td>BUILD_CHKSUM</td><td>CRC-32 (same as <code>zlib.crc32</code>) of a block; size in bytes 4–5. <span class="pill acc">no unlock</span></td></tr>
+<tr><td class="mono">0x10</td><td>CLEAR_MEMORY</td><td>needs unlock; 64-byte aligned; hands over to the bootloader</td></tr>
+<tr><td class="mono">0x07 / 0x0C</td><td>DISCONNECT / SET_S_STATUS</td><td></td></tr>
+<tr><td class="mono">0x03 / 0x04</td><td>DNLOAD / UPLOAD</td><td>error 0x36, not available. Memory cannot be read out over CAN.</td></tr>
+</tbody></table></div>
+<p>BUILD_CHKSUM is a safe, read-only way to tell whether a module carries the same firmware as a known image. Do it in 1 KB blocks with the car parked: each block pauses the CDCM's main loop for about 20 ms.</p>
+<h3>Seed and key</h3>
+<div class="pre-wrap"><pre><code>def ccp_key(seed: bytes) -&gt; bytes:      # 4 seed bytes as sent in the GET_SEED reply
+    crc = 0x984F31D1
+    for b in seed:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc &gt;&gt; 1) ^ 0xEDB88320 if crc &amp; 1 else crc &gt;&gt; 1
+    return (crc ^ 0xA32DFE41).to_bytes(4, "big")</code></pre><button class="copy" type="button">Copy</button></div>
+<p class="muted">Checked against the original firmware routine with 200 random seeds in the emulator.</p>
+</section>
+
+<section id="flash">
+<h2><span class="sec">09</span>Flashing</h2>
+<p>A small bootloader sits at <code>0x7900</code>. The reset vector always jumps to it, and it passes control to the application at <code>0x0004</code> unless EEPROM bytes 0xFA and 0xFB hold the marker <code>33 FA</code>.</p>
+<ol class="steps">
+  <li><div>In the application: CONNECT, GET_SEED, UNLOCK, SET_MTA, then CLEAR_MEMORY with a 64-byte aligned address and size. The CDCM stores address, size and the marker in EEPROM and resets.</div></li>
+  <li><div>The bootloader erases that range (never at or above 0x7900) and waits for CCP on the same IDs: CONNECT, SET_MTA, PROGRAM_6 or PROGRAM with even addresses.</div></li>
+  <li><div>A PROGRAM with size 0 ends the session. The bootloader clears the marker and starts the application.</div></li>
+</ol>
+<div class="info">The bootloader has no security of its own and <strong>no timeout</strong>. If power is lost mid-flash, the marker is still set, so the next power-up returns to the bootloader to try again. It always rewrites the reset vector as <code>goto 0x7900</code>, so it cannot lock itself out over CAN.</div>
+<p>EEPROM 0xF9–0xFF on the dumped unit (<code>05 … 00 00 00 80</code>) show that it was reflashed over CAN at some point, with a full 0x8000-byte erase.</p>
+</section>
+
+<section id="memory">
+<h2><span class="sec">10</span>Memory map</h2>
+<div class="two">
+<div class="scroll"><table>
+<thead><tr><th>Flash</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x0000</td><td>goto bootloader</td></tr>
+<tr><td class="mono">0x0004</td><td>application entry</td></tr>
+<tr><td class="mono">0x0008</td><td>interrupt handler</td></tr>
+<tr><td class="mono">0x0402–0x2811</td><td>application</td></tr>
+<tr><td class="mono">0x27EE</td><td>evaporator NTC table, 80.0 to −40.0 °C</td></tr>
+<tr><td class="mono">0x7900–0x7D1F</td><td>CCP bootloader</td></tr>
+<tr><td class="mono">0x300000</td><td>config: HS-PLL, extended instructions off, no code protection</td></tr>
+</tbody></table></div>
+<div class="scroll"><table>
+<thead><tr><th>Data EEPROM</th><th>Use</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x0A</td><td><strong>HV-missing latch</strong>, 01 = latched</td></tr>
+<tr><td class="mono">0xF9</td><td>counter of last CLEAR_MEMORY</td></tr>
+<tr><td class="mono">0xFA–0xFB</td><td>bootloader marker <code>33 FA</code></td></tr>
+<tr><td class="mono">0xFC–0xFD</td><td>reflash address, low then high</td></tr>
+<tr><td class="mono">0xFE–0xFF</td><td>reflash size, low then high</td></tr>
+<tr><td class="mono">other</td><td>unused (FF)</td></tr>
+</tbody></table></div>
+</div>
+<p>Reference CRC-32 of the dumped SW 0x0F image: <code>0x0000–0x280F = 68329B5C</code>, <code>0x0000–0x7FFF = AA662B5D</code>.</p>
+<p>The 25LC640 external EEPROM has a driver in the firmware, but nothing calls it. You do not need to dump it to service a SW 0x0F module.</p>
+</section>
+
+<section id="firmware">
+<h2><span class="sec">11</span>Disassembly</h2>
+<p>The flash dump was disassembled with a purpose-built PIC18 disassembler. It follows code from the vectors, tracks the bank select register across branches, and names SFRs and bits from Microchip's device file. Names and comments come from a plain-text symbols file, so the listing improves as people add to it. About 5,200 instructions in 86 functions are named.</p>
+<h3>Function map</h3>
+<div class="scroll"><table>
+<thead><tr><th>Address</th><th>Name</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x2764</td><td>main</td><td>init, then the main loop calling everything below</td></tr>
+<tr><td class="mono">0x0008</td><td>isr_high</td><td>MCP2515 and ECAN receive into mailboxes, 5 ms tick, fan PWM</td></tr>
+<tr><td class="mono">0x14B4</td><td>ecan_manager</td><td>vehicle CAN init and transmit scheduling</td></tr>
+<tr><td class="mono">0x18F2</td><td>climcan_manager</td><td>Climate CAN init, transmit and 0x7C7 gateway</td></tr>
+<tr><td class="mono">0x24C2</td><td>vcan_rx_process</td><td>decodes BMS, PCU, VCU and RCM frames</td></tr>
+<tr><td class="mono">0x1CAE</td><td>ptc_control</td><td>heater demand, PWM, feedback decoder, <strong>latch write at 0x1DB2</strong></td></tr>
+<tr><td class="mono">0x1F40</td><td>ac_compressor_control</td><td>evaporator temperature loop, compressor demand</td></tr>
+<tr><td class="mono">0x2292</td><td>opstate_machine</td><td>operating state, power hold</td></tr>
+<tr><td class="mono">0x1C02</td><td>demist_control</td><td>rear and front demist timers</td></tr>
+<tr><td class="mono">0x263A</td><td>condenser_fan_control</td><td>fan duty from pressure and speed</td></tr>
+<tr><td class="mono">0x1AC4</td><td>mcz33879_service</td><td>output driver SPI and fault debounce</td></tr>
+<tr><td class="mono">0x13A0</td><td>adc_scan</td><td>AN0–AN8 round robin with filtering</td></tr>
+<tr><td class="mono">0x26E6</td><td>diag_handler</td><td>0x776 clear request</td></tr>
+<tr><td class="mono">0x104E</td><td>ccp_handler</td><td>CCP slave</td></tr>
+<tr><td class="mono">0x0CD6</td><td>eol_selftest</td><td>factory test (needs RB6 high and two magic frames at power-up)</td></tr>
+<tr><td class="mono">0x7900</td><td>boot_entry</td><td>bootloader</td></tr>
+</tbody></table></div>
+<h3>Excerpt: where the latch is set</h3>
+<pre><code>; ptc_control, state 2 (low phase was ~50 ms), line has just gone low again
+1D94  0EC2     movlw  0xC2
+1D96  641D     cpfsgt 0x01D               ; high phase between 50 and 60 ms?
+1D98  D070     bra    loc_1E7A
+  ...
+1DA8  4DB7     dcfsnz ptcfb_last_code, W  ; same code as last time?
+1DAA  D003     bra    loc_1DB2
+  ...
+1DB2  B19A     btfsc  flags_09A, 0        ; PTC_HV_MISSING_LATCH already set?
+1DB4  D062     bra    loc_1E7A
+1DB6  0E01     movlw  0x01
+1DB8  6F9D     movwf  ptc_feedback        ; PTCFeedbackStatus = 1 "HV missing"
+1DBA  819A     bsf    flags_09A, 0        ; PTCHVMissing
+1DBC  0E0A     movlw  0x0A
+1DBE  6E20     movwf  0x020               ; EEPROM address 0x0A
+1DC0  0E01     movlw  0x01
+1DC2  EC01F002 call   ee_write            ; latch survives power cycles</code></pre>
+<h3>Regenerating the listing</h3>
+<div class="pre-wrap"><pre><code>cd analysis
+python tools/pic18dis.py ../cdcm.hex symbols.txt cdcm.lst --json xref.json</code></pre><button class="copy" type="button">Copy</button></div>
+<p>Symbol file lines look like <code>1CAE ptc_control ; comment</code>, <code>ram 09C ptc_ctrl</code>, <code>bit 09A 0 PTC_HV_MISSING_LATCH</code> and <code>cmt 1DB2 text</code>.</p>
+</section>
+
+<section id="tools">
+<h2><span class="sec">12</span>Tools</h2>
+<p>The tools are written in Python and use <code>python-can</code>, so they work with the same adapters as cannerpy. Pass <code>--interface</code> and <code>--channel</code> for your adapter.</p>
+<div class="scroll"><table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td class="mono">cdcm_tool.py monitor [--changes]</td><td>decodes 0x408, 0x409, 0x40B, 0x045 and diagnostic replies in plain language</td></tr>
+<tr><td class="mono">cdcm_tool.py clear-latch</td><td>sends the clear request, confirms the reply, shows before and after</td></tr>
+<tr><td class="mono">cdcm_tool.py verify cdcm.hex</td><td>compares module flash with a hex file using CCP checksums (read-only)</td></tr>
+<tr><td class="mono">cdcm_tool.py ccp-key 12345678</td><td>prints the UNLOCK key for a seed</td></tr>
+<tr><td class="mono">cdcm_tool.py patch-eeprom in.hex out.hex</td><td>sets EEPROM 0x0A to 0 for ICSP programming</td></tr>
+<tr><td class="mono">trc.py stats|dump|uniq file.trc</td><td>summarises PCAN-View traces</td></tr>
+<tr><td class="mono">pic18dis.py</td><td>the disassembler</td></tr>
+<tr><td class="mono">pic18emu.py</td><td>PIC18 emulator; running it re-checks the seed/key, CRC and NTC ports against the firmware</td></tr>
+<tr><td class="mono">test_ptc_feedback.py</td><td>runs the firmware's heater routine against each feedback code</td></tr>
+</tbody></table></div>
+<p>Example monitor output from a healthy car (Start_attempt trace):</p>
+<pre><code>CDCM_PTC     FuelCutOff=2 Normal ctrl=Monitor HV fb=No problem heater=1 fan=0
+CDCM_Status  SW=0x0F HW=0x02 state=Limphome AC=1 12V=12.1V knob=7% evap=20.8C inputs=10 outputs=[InverterSupply]
+CDCM_Error   no PTC flags OC=[FrontDemist1,FrontDemist2] SC=[]</code></pre>
+<p class="muted">The tools have been tested against a simulated module on a virtual bus. Report results from real cars so this page can be updated.</p>
+</section>
+
+<section id="versions">
+<h2><span class="sec">13</span>Software versions seen in traces</h2>
+<div class="scroll"><table>
+<thead><tr><th>SW byte (0x408 byte 0)</th><th>Sends 0x045</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td class="mono">0x08</td><td>no</td><td>early version, no HV heater control</td></tr>
+<tr><td class="mono">0x0E</td><td>no</td><td>no HV heater control</td></tr>
+<tr><td class="mono">0x0F</td><td>yes, 100 ms</td><td>HV heater version described on this page</td></tr>
+</tbody></table></div>
+<p>Only SW 0x0F can open the contactors through PTC_FuelCutOff. Run <code>cdcm_tool.py monitor</code> to see which version a car has.</p>
+</section>
+
+<section id="open">
+<h2><span class="sec">14</span>Open questions</h2>
+<ul>
+  <li>Exact use of RB4, RB5, RC6 and RA4 on the board (transceiver standby, MCP2515 reset and fan relay are guesses).</li>
+  <li>Which pin carries the heater knob wiper. Pins 7 and 9 of A716 are the pot supply.</li>
+  <li>What the BMS does with <code>PTC_FuelCutOff = 0</code> (heater line broken). The DBC only documents the contactor opening for HV missing.</li>
+  <li><code>Remote_Comm_Fault</code> is not produced by the CDCM. It is probably a BMS-side reaction.</li>
+  <li>Meaning of the Climate CAN keep-alive bytes and the inverter's diagnostic protocol on 0x7C7 / 0x7CF.</li>
+  <li>Whether production harnesses match the MY2011 pre-series pinout.</li>
+</ul>
+</section>
+
+<footer>
+Compiled by the Think City owner community from the CDCM firmware dump, ThinkCity.dbc, A306 wiring diagrams and owners' CAN traces. Not affiliated with Think or Ford. Work on HV systems only with the right training and isolation procedures.
+</footer>
+</main>
+</div>
+
+<script>
+document.querySelectorAll('.copy').forEach(function(btn){
+  btn.addEventListener('click',function(){
+    var text=btn.getAttribute('data-copy');
+    var target=null;
+    if(!text){var pre=btn.parentElement.querySelector('pre');target=pre;text=pre?pre.innerText:'';}
+    else{target=btn.parentElement.querySelector('.bytes');}
+    function done(msg){var old=btn.textContent;btn.textContent=msg;setTimeout(function(){btn.textContent=old;},1400);}
+    function fallback(){if(!target)return done('Select');var r=document.createRange();r.selectNodeContents(target);var s=window.getSelection();s.removeAllRanges();s.addRange(r);done('Selected');}
+    try{navigator.clipboard.writeText(text).then(function(){done('Copied');},fallback);}catch(e){fallback();}
+  });
+});
+</script>
+<script src="vendor/mermaid.min.js"></script>
+<script>
+(function(){
+  var dark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;
+  if(window.mermaid){mermaid.initialize({startOnLoad:true,theme:dark?'dark':'neutral',securityLevel:'strict'});}
+})();
+</script>
+</body>
+</html>

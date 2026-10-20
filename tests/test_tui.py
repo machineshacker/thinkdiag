@@ -153,10 +153,28 @@ class TestThinkDiagApp:
         assert app.trc_path == "/some/trace.trc"
 
     def test_connectivity_no_device(self):
-        """find_canable_devices returning empty should be handled."""
-        with patch("think_diag.tui.find_canable_devices", return_value=[]):
+        """No CANable and no ELM327 should be handled."""
+        with patch("think_diag.can.find_canable_devices", return_value=[]), \
+                patch("think_diag.can.find_elm327_ports", return_value=[]):
             app = ThinkDiagApp()
             assert app._ensure_bus() is False
+            assert "ELM327" in app._bus_error
+
+    def test_falls_back_to_elm327(self):
+        """With no CANable, _ensure_bus opens a paired ELM327 adapter."""
+        fake_bus = object()
+        with patch("think_diag.can.find_canable_devices", return_value=[]), \
+                patch(
+                    "think_diag.can.find_elm327_ports",
+                    return_value=[{"port": "/dev/cu.OBDII", "description": "OBDII"}],
+                ), \
+                patch("think_diag.can.Elm327Bus") as bus_cls:
+            bus_cls.return_value.version = "ELM327 v1.5"
+            app = ThinkDiagApp()
+            assert app._ensure_bus() is True
+            bus_cls.assert_called_once_with("/dev/cu.OBDII", baudrate=38_400)
+            assert app._bus_info["kind"] == "elm327"
+            assert app._bus_info["version"] == "ELM327 v1.5"
 
     def test_trc_mode_skips_bus(self):
         """In trace mode, _ensure_bus is not required for table views."""
@@ -380,11 +398,12 @@ class TestChargeDischargeGraph:
         app.db = load_dbc()
         graphable = app._build_graphable_signals(CHARGE_DISCHARGE_GRAPH_IDS)
 
-        # Synthetic ramp 0..19 spread evenly across the 60 s window.
-        now = app._trc_messages[-1].time_ms / 1000.0 if app._trc_messages else 1000.0
+        # Synthetic ramp 0..19 spread evenly across the last 60 s (live clock:
+        # no timeline is loaded because the app isn't mounted).
+        now = time.monotonic()
         history = deque()
         for i in range(20):
-            t = now - 60.0 + i * 3.0
+            t = now - 59.0 + i * 3.0
             history.append((t, float(i)))
         app._graph_history["769:Battery_Voltage"] = history
 
@@ -745,3 +764,379 @@ class TestPerformanceView:
         keys = {(fid, sig) for fid, sig, _ in graphable}
         for cfg in PERFORMANCE_GAUGE_CONFIG:
             assert (cfg["frame_id"], cfg["signal"]) in keys
+
+
+class TestElm327Integration:
+    """Live mode with an ELM327 adapter (mocked) instead of a CANable."""
+
+    @staticmethod
+    def _elm_bus():
+        from unittest.mock import MagicMock
+
+        from think_diag.elm327 import Elm327Bus
+
+        bus = MagicMock(spec=Elm327Bus)
+        # Block like a real adapter so the reader thread doesn't spin.
+        bus.recv.side_effect = lambda timeout=2.0: time.sleep(timeout)
+        bus.read_voltage.return_value = "12.4V"
+        return bus
+
+    @pytest.mark.asyncio
+    async def test_views_narrow_adapter_filter(self):
+        bus = self._elm_bus()
+        info = {"kind": "elm327", "port": "/dev/cu.OBDII",
+                "description": "OBDII", "version": "ELM327 v1.5"}
+        with patch("think_diag.tui.connect_bus", return_value=(bus, info)):
+            app = ThinkDiagApp()
+            async with app.run_test(size=(160, 80)) as pilot:
+                await pilot.click("#btn-pcu")
+                await pilot.pause()
+                app.query_one("#data-table", DataTable)
+                bus.set_filter.assert_called_with(PCU_IDS)
+
+                await pilot.click("#btn-tpms")
+                await pilot.pause()
+                bus.set_filter.assert_called_with(TPMS_IDS)
+
+                # Re-entering the same filter does not re-send AT commands.
+                calls = bus.set_filter.call_count
+                await pilot.click("#btn-tpms")
+                await pilot.pause()
+                assert bus.set_filter.call_count == calls
+
+                await pilot.click("#btn-live")
+                await pilot.pause()
+                bus.set_filter.assert_called_with(None)
+
+    @pytest.mark.asyncio
+    async def test_connectivity_reports_elm327(self):
+        bus = self._elm_bus()
+        info = {"kind": "elm327", "port": "/dev/cu.OBDII",
+                "description": "OBDII", "version": "ELM327 v1.5"}
+        with patch("think_diag.tui.connect_bus", return_value=(bus, info)):
+            app = ThinkDiagApp()
+            async with app.run_test(size=(160, 80)) as pilot:
+                await pilot.click("#btn-conn")
+                await pilot.pause()
+                await pilot.pause()
+                text = " ".join(
+                    _strip_markup(str(w.render())) for w in app.query("#content Static")
+                )
+                assert "ELM327 Adapter Connected" in text
+                assert "/dev/cu.OBDII" in text
+                assert "12.4V" in text
+
+    @pytest.mark.asyncio
+    async def test_no_adapter_message(self):
+        with patch("think_diag.tui.connect_bus",
+                   side_effect=ConnectionError("No CANable device or paired ELM327 "
+                                               "Bluetooth adapter found.")):
+            app = ThinkDiagApp()
+            async with app.run_test(size=(160, 80)) as pilot:
+                await pilot.click("#btn-pcu")
+                await pilot.pause()
+                text = " ".join(
+                    _strip_markup(str(w.render())) for w in app.query("#content Static")
+                )
+                assert "No CAN adapter" in text
+                assert "ELM327" in text
+
+
+FAULT_TRC = SAMPLE_TRC.parent / "start_failure.trc"
+needs_traces = pytest.mark.skipif(
+    not (SAMPLE_TRC.exists() and FAULT_TRC.exists()), reason="sample .trc not found"
+)
+
+
+@needs_traces
+class TestTracePicker:
+    """In-app trace loading (O key / LOAD TRACE button)."""
+
+    @pytest.mark.asyncio
+    async def test_o_opens_picker_listing_traces(self):
+        from think_diag.trace_picker import TracePickerScreen
+
+        app = ThinkDiagApp()
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.press("o")
+            await pilot.pause()
+            assert isinstance(app.screen, TracePickerScreen)
+            table = app.screen.query_one("#tp-table", DataTable)
+            names = {str(table.get_row(k)[0]).strip("\u2605 ") for k in table.rows}
+            assert SAMPLE_TRC.name in names
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, TracePickerScreen)
+            assert app._trc_mode is False
+
+    @pytest.mark.asyncio
+    async def test_filter_then_enter_loads_trace(self):
+        app = ThinkDiagApp()
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.click("#btn-trace")
+            await pilot.pause()
+            await pilot.press(*"start_fail")
+            await pilot.press("enter")
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert app._trc_mode is True
+            assert Path(app.trc_path).name == FAULT_TRC.name
+            assert app._timeline is not None and len(app._timeline) > 0
+            assert app.query_one("#trace-bar").has_class("visible")
+            # Lands on the trace info view, which lists fault onsets.
+            assert "Fault onsets" in str(app.query("#content Static").last().render())
+
+    @pytest.mark.asyncio
+    async def test_pasted_quoted_path_loads(self):
+        app = ThinkDiagApp()
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.press("o")
+            await pilot.pause()
+            from textual.widgets import Input
+            app.screen.query_one("#tp-input", Input).value = f"'{SAMPLE_TRC}'"
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.pause()
+            assert app._trc_mode is True
+            assert Path(app.trc_path) == SAMPLE_TRC
+
+    @pytest.mark.asyncio
+    async def test_space_in_picker_input_types_not_plays(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.press("o")
+            await pilot.pause()
+            await pilot.press("a", "space", "b")
+            from textual.widgets import Input
+            assert app.screen.query_one("#tp-input", Input).value == "a b"
+            assert app._playing is False
+
+    @pytest.mark.asyncio
+    async def test_switch_trace_then_back_to_live(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            assert app._trc_mode is True
+            await app._on_trace_picked(FAULT_TRC)
+            assert Path(app.trc_path) == FAULT_TRC
+            assert len(app._trc_messages) == len(app._timeline)
+            with patch("think_diag.tui.connect_bus", side_effect=RuntimeError("no adapter")):
+                await app._on_trace_picked("live")
+                await pilot.pause()
+            assert app._trc_mode is False
+            assert app._timeline is None
+            assert app.latest_values == {}
+            assert not app.query_one("#trace-bar").has_class("visible")
+
+    @pytest.mark.asyncio
+    async def test_bad_trace_keeps_current_one(self, tmp_path):
+        bad = tmp_path / "empty.trc"
+        bad.write_text(";$FILEVERSION=1.1\n")
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)):
+            await app._on_trace_picked(bad)
+            assert Path(app.trc_path) == SAMPLE_TRC
+            assert app._trc_mode is True
+
+
+@needs_traces
+class TestTraceTimelineCursor:
+    """Shared cursor: playback, seeking, fault jumps, graphs."""
+
+    @pytest.mark.asyncio
+    async def test_loads_at_end_with_final_state(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)):
+            tl = app._timeline
+            assert app._cursor_count == len(tl)
+            assert app.latest_values == tl.state_at(len(tl))
+
+    @pytest.mark.asyncio
+    async def test_seek_keys_rebuild_state(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            tl = app._timeline
+            await pilot.press("home")
+            assert app._cursor_s == tl.start
+            await pilot.press("shift+right", "right")
+            assert app._cursor_s == pytest.approx(tl.start + 11)
+            assert app.latest_values == tl.state_at(tl.count_at(tl.start + 11))
+            await pilot.press("left")
+            assert app._cursor_s == pytest.approx(tl.start + 10)
+            await pilot.press("end")
+            assert app._cursor_count == len(tl)
+
+    @pytest.mark.asyncio
+    async def test_seek_updates_open_table(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.click("#btn-status")
+            await pilot.pause()
+            table = app.query_one("#data-table", DataTable)
+            full = table.row_count
+            await pilot.press("home")
+            await pilot.pause()
+            assert table.row_count < full
+
+    @pytest.mark.asyncio
+    async def test_speed_keys_clamp(self):
+        from think_diag.tui import REPLAY_SPEEDS
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            for _ in range(10):
+                await pilot.press("plus")
+            assert app._speed_idx == len(REPLAY_SPEEDS) - 1
+            for _ in range(10):
+                await pilot.press("minus")
+            assert app._speed_idx == 0
+
+    @pytest.mark.asyncio
+    async def test_live_view_replays_from_start_and_pauses(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            app._speed_idx = 2  # 4x — the sample is only ~20 s long
+            await pilot.click("#btn-live")
+            await pilot.pause()
+            assert app._playing is True
+            start_count = app._cursor_count
+            await pilot.pause(0.4)
+            assert app._cursor_count > start_count
+            assert app.query_one("#live-log", RichLog).lines
+            await pilot.press("space")
+            assert app._playing is False
+            paused_at = app._cursor_count
+            await pilot.pause(0.3)
+            assert app._cursor_count == paused_at
+            # Playback state follows the cursor exactly.
+            assert app.latest_values == app._timeline.state_at(paused_at)
+
+    @pytest.mark.asyncio
+    async def test_playback_runs_to_end_and_stops(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            tl = app._timeline
+            app._set_cursor(tl.end - 0.2)
+            app._play()
+            await pilot.pause(0.6)
+            assert app._playing is False
+            assert app._cursor_count == len(tl)
+
+    @pytest.mark.asyncio
+    async def test_play_at_end_rewinds(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.press("space")
+            assert app._playing is True
+            assert app._cursor_s < app._timeline.start + 1
+
+    @pytest.mark.asyncio
+    async def test_jump_to_fault_events(self):
+        app = ThinkDiagApp(trc_path=str(FAULT_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            events = app._trace_events
+            assert events
+            await pilot.press("home", "f")
+            # Onsets in the very first frame are already shown at the start.
+            first_later = next(e for e in events if e.time_s > app._timeline.start)
+            assert app._cursor_s == first_later.time_s
+            await pilot.press("end", "F")
+            assert app._cursor_s == events[-1].time_s
+
+    @pytest.mark.asyncio
+    async def test_timeline_bar_click_seeks(self):
+        from think_diag.tui import TimelineBar
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(140, 50)) as pilot:
+            tl = app._timeline
+            app.query_one("#trace-bar", TimelineBar).post_message(TimelineBar.Seek(0.5))
+            await pilot.pause()
+            assert app._cursor_s == pytest.approx(tl.start + tl.duration / 2)
+
+    @pytest.mark.asyncio
+    async def test_transport_keys_ignored_in_live_mode(self):
+        app = ThinkDiagApp()
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.press("space", "right", "f", "plus")
+            assert app._playing is False
+            assert app._timeline is None
+
+    @pytest.mark.asyncio
+    async def test_chart_marks_cursor_with_trace_time_axis(self):
+        from think_diag.tui import CHARGE_DISCHARGE_GRAPH_IDS
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)):
+            tl = app._timeline
+            app._populate_history_from_trc(CHARGE_DISCHARGE_GRAPH_IDS)
+            graphable = app._build_graphable_signals(CHARGE_DISCHARGE_GRAPH_IDS)
+            key = f"{graphable[0][0]}:{graphable[0][1]}"
+            app._set_cursor(tl.start + tl.duration / 2)
+            out = _strip_markup(app._render_chart(graphable, {key}, 30.0))
+            assert "▼" in out and "┃" in out
+            assert "now" not in out
+            assert "00:00.0" in out  # whole trace fits: axis starts at 0
+
+
+@needs_traces
+class TestTraceConveniences:
+    """Recent traces, empty recordings, folder start-up, replaying a recording."""
+
+    @pytest.mark.asyncio
+    async def test_loaded_trace_is_listed_first_as_recent(self):
+        app = ThinkDiagApp()
+        async with app.run_test(size=(140, 50)) as pilot:
+            await app._on_trace_picked(FAULT_TRC)
+            await pilot.press("o")
+            await pilot.pause()
+            table = app.screen.query_one("#tp-table", DataTable)
+            first = str(table.get_row_at(0)[0])
+            assert first == "\u2605 " + FAULT_TRC.name
+
+    @pytest.mark.asyncio
+    async def test_empty_trace_listed_last_and_not_loadable(self, tmp_path):
+        from think_diag.trace_picker import TracePickerScreen
+        (tmp_path / "aborted.trc").write_text(";$FILEVERSION=1.1\n")
+        good = tmp_path / "good.trc"
+        good.write_text(SAMPLE_TRC.read_text())
+        app = ThinkDiagApp()
+        async with app.run_test(size=(140, 50)) as pilot:
+            app.action_open_trace(tmp_path)
+            await pilot.pause()
+            screen = app.screen
+            table = screen.query_one("#tp-table", DataTable)
+            assert str(table.get_row_at(0)[0]).strip() == "good.trc"
+            assert str(table.get_row_at(1)[3]) == "empty"
+            table.focus()
+            table.move_cursor(row=1)
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, TracePickerScreen)
+            assert "no CAN frames" in str(screen.query_one("#tp-hint").render())
+            assert app._trc_mode is False
+
+    @pytest.mark.asyncio
+    async def test_start_in_folder_opens_picker_there(self, tmp_path):
+        from think_diag.trace_picker import TracePickerScreen
+        (tmp_path / "x.trc").write_text(SAMPLE_TRC.read_text())
+        app = ThinkDiagApp(trace_dir=str(tmp_path))
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, TracePickerScreen)
+            assert app.screen.search_dirs == [tmp_path.resolve()]
+            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.pause()
+            assert Path(app.trc_path).name == "x.trc"
+
+    @pytest.mark.asyncio
+    async def test_replay_recording_button(self, tmp_path):
+        rec = tmp_path / "think-diag-rec.trc"
+        rec.write_text(SAMPLE_TRC.read_text())
+        app = ThinkDiagApp()
+        async with app.run_test(size=(140, 50)) as pilot:
+            app._last_recording = rec
+            await app.on_button_pressed(
+                Button.Pressed(Button("REPLAY RECORDING", id="live-replay"))
+            )
+            await pilot.pause()
+            assert app._trc_mode is True
+            assert Path(app.trc_path) == rec

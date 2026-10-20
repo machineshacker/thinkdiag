@@ -9,6 +9,8 @@ from typing import NamedTuple
 import cantools
 from serial.tools import list_ports
 
+from think_diag.elm327 import ELM327_DEFAULT_BAUD, Elm327Bus, find_elm327_ports
+
 # CANable device constants
 CANABLE_USB_VID_PID = "1a86:7523"
 CANABLE_USB_VID = 0x1A86
@@ -475,9 +477,21 @@ BMS_RESET_ACK_ID = 0x61F
 BMS_RESET_ACK_DATA = bytes([0x04, 0x11, 0xAA, 0x00, 0x00, 0x00, 0x00, 0x00])
 
 
-def send_can_frame(bus: "BinarySerialBus | can.BusABC", arbitration_id: int, data: bytes) -> None:
-    """Send a CAN frame on the bus, handling both bus types."""
-    if isinstance(bus, BinarySerialBus):
+def send_can_frame(
+    bus: "BinarySerialBus | Elm327Bus | can.BusABC",
+    arbitration_id: int,
+    data: bytes,
+    response_id: int | None = None,
+) -> None:
+    """Send a CAN frame on the bus, handling every bus type.
+
+    ``response_id`` names the frame ID of an expected reply.  Only the ELM327
+    needs it (it must be told which reply to listen for while transmitting);
+    the other adapters stream every frame and ignore it.
+    """
+    if isinstance(bus, Elm327Bus):
+        bus.send(arbitration_id, data, response_id=response_id)
+    elif isinstance(bus, BinarySerialBus):
         bus.send(arbitration_id, data)
     else:
         import can
@@ -513,3 +527,78 @@ def open_bus(port: str, tty_baudrate: int = 2_000_000, protocol: str = "auto") -
     if protocol == "binary":
         return BinarySerialBus(port, tty_baudrate)
     return create_can_bus(port, tty_baudrate)
+
+
+# ---------------------------------------------------------------------------
+# Adapter selection
+# ---------------------------------------------------------------------------
+
+INTERFACES = ("auto", "canable", "elm327", "sim")
+
+
+def connect_bus(
+    interface: str = "auto",
+    port: str | None = None,
+    tty_baudrate: int = 2_000_000,
+    elm_baudrate: int = ELM327_DEFAULT_BAUD,
+) -> tuple["BinarySerialBus | Elm327Bus | can.BusABC", dict[str, str]]:
+    """Open a CAN adapter and return ``(bus, info)``.
+
+    ``interface="auto"`` prefers a CANable on USB and falls back to a paired
+    ELM327 Bluetooth adapter when none is found.  ``port`` pins the serial
+    port; in auto mode it is treated as a CANable only if it is one.
+    ``interface="sim"`` opens the simulated car (think_diag.sim).
+    ``info`` describes the connection; ``info["kind"]`` is "canable",
+    "elm327" or "sim".  Raises ConnectionError when no adapter can be opened.
+    """
+    if interface not in INTERFACES:
+        raise ValueError(f"Unknown interface {interface!r}; expected one of {INTERFACES}")
+
+    if interface == "sim":
+        from think_diag.sim import SimulatedCarBus
+
+        try:
+            return SimulatedCarBus(), {"kind": "sim", "port": "simulated car"}
+        except (FileNotFoundError, ImportError) as exc:
+            raise ConnectionError(f"Car simulator unavailable: {exc}") from exc
+
+    if interface in ("auto", "canable"):
+        devices = find_canable_devices()
+        if port is not None:
+            devices = [d for d in devices if d["port"] == port] or (
+                [{"port": port, "vid": "", "pid": "", "manufacturer": "", "product": ""}]
+                if interface == "canable"
+                else []
+            )
+        if devices:
+            dev = devices[0]
+            bus = open_bus(dev["port"], tty_baudrate=tty_baudrate)
+            return bus, {"kind": "canable", **dev}
+        if interface == "canable":
+            raise ConnectionError("No CANable device found.")
+
+    if port is not None:
+        candidates = [{"port": port, "description": port}]
+    else:
+        candidates = find_elm327_ports()
+    if not candidates:
+        if interface == "elm327":
+            raise ConnectionError("No paired ELM327 Bluetooth adapter found.")
+        raise ConnectionError(
+            "No CANable device or paired ELM327 Bluetooth adapter found."
+        )
+
+    errors = []
+    for cand in candidates:
+        try:
+            bus = Elm327Bus(cand["port"], baudrate=elm_baudrate)
+        except Exception as exc:  # noqa: BLE001 — try the next candidate
+            errors.append(f"{cand['port']}: {exc}")
+            continue
+        return bus, {
+            "kind": "elm327",
+            "port": cand["port"],
+            "description": cand["description"],
+            "version": bus.version,
+        }
+    raise ConnectionError("Could not open ELM327 adapter — " + "; ".join(errors))

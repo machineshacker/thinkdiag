@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>think-diag on Android</title>
+<style>
+  :root {
+    --bg: #fbfaf8; --fg: #1d1d1b; --muted: #5f5e5a; --line: #e2e0db;
+    --head: #f1efea; --accent: #b4532a; --code: #efece6; --warn: #fff3e6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1a1a19; --fg: #e8e6e1; --muted: #a09e98; --line: #3a3936;
+      --head: #262624; --accent: #e08a5c; --code: #2c2b29; --warn: #33261b;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #1a1a19; --fg: #e8e6e1; --muted: #a09e98; --line: #3a3936;
+    --head: #262624; --accent: #e08a5c; --code: #2c2b29; --warn: #33261b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 16px 64px; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 4px; }
+  h2 { font-size: 1.3rem; margin: 40px 0 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .byline { color: var(--muted); font-size: .9rem; margin-bottom: 20px; }
+  .lead { font-size: 1.1rem; }
+  code { background: var(--code); padding: 1px 5px; border-radius: 4px; font-size: .88em; }
+  .table-wrap { overflow-x: auto; margin: 12px 0; border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+  th { background: var(--head); font-weight: 600; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  tr.risk td { background: var(--warn); }
+  td:first-child { font-weight: 500; }
+  .yes { color: #2f7d4a; font-weight: 600; }
+  .no { color: var(--accent); font-weight: 600; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .yes { color: #6cc28a; } }
+  :root[data-theme="dark"] .yes { color: #6cc28a; }
+  ul.tasks { list-style: none; padding-left: 0; }
+  ul.tasks li { padding: 6px 0 6px 30px; position: relative; }
+  ul.tasks li::before {
+    content: ""; position: absolute; left: 4px; top: 10px; width: 14px; height: 14px;
+    border: 2px solid var(--muted); border-radius: 3px;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>think-diag on an Android Head Unit</h1>
+  <div class="byline">As of 2026-10-11</div>
+
+  <p class="lead">Porting think-diag to an aftermarket Android head unit is doable: the decoding and protocol code carries over, but the Textual UI must be rebuilt and the hardware access rewritten. The biggest risk is the head unit's hardware, not the code, so check that first.</p>
+
+  <h2>Which head unit you have</h2>
+  <p>Only an aftermarket unit running full Android can run a normal app like this one. The rest of this page assumes that type.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Type</th><th>What it is</th><th>Can it run think-diag?</th></tr>
+    <tr><td>Aftermarket Android unit</td><td>Full Android 10–13, Play Store, installs APKs; most Chinese double-DIN units</td><td><span class="yes">Yes</span>: a normal Android app</td></tr>
+    <tr><td>Android Auto</td><td>Your phone projects onto the car screen</td><td><span class="no">Not really</span>: only fixed-template apps (media, navigation, messaging); no custom gauges or graphs</td></tr>
+    <tr><td>Android Automotive OS</td><td>Built into the car by the manufacturer</td><td><span class="no">No</span>: same template limits, and not available for a Think City</td></tr>
+  </table></div>
+
+  <h2>What carries over</h2>
+  <p>The decoding and protocol logic carries over; the UI and anything that touches serial ports does not. The codebase is about 4,800 lines of Python, 3,174 of them in the Textual UI.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Module</th><th>Ports?</th><th>Notes</th></tr>
+    <tr><td><code>can.py</code>: .trc read/write, DBC decoding, fault and warning detection</td><td><span class="yes">Yes</span></td><td>Pure logic plus cantools</td></tr>
+    <tr><td><code>trace.py</code>, <code>bms_codes.py</code></td><td><span class="yes">Yes</span></td><td>No system dependencies</td></tr>
+    <tr><td><code>elm327.py</code>: ELM327 protocol</td><td><span class="yes">Yes</span></td><td>Already takes a <code>transport=</code> argument, so an Android Bluetooth socket can be plugged in</td></tr>
+    <tr><td>Tests and <code>doc/trc</code> traces</td><td><span class="yes">Yes</span></td><td>Use them to confirm a port decodes the same values</td></tr>
+    <tr><td><code>tui.py</code>: Textual UI</td><td><span class="no">No</span></td><td>Terminal UI is unusable on a touchscreen; keyboard shortcuts (space, arrows, f/F, O, +/-) need touch controls</td></tr>
+    <tr><td>pyserial and <code>list_ports</code></td><td><span class="no">No</span></td><td>No Android backend; use Android's USB and Bluetooth APIs</td></tr>
+    <tr><td>python-can SLCAN driver</td><td><span class="no">No</span></td><td>Depends on pyserial; SLCAN is a simple text protocol, easy to reimplement</td></tr>
+    <tr><td><code>BinarySerialBus</code>, <code>detect_bus_protocol</code></td><td>Needs work</td><td>Open <code>serial.Serial</code> directly; need the same plug-in transport as <code>elm327.py</code></td></tr>
+  </table></div>
+
+  <h2>Porting options</h2>
+  <p>Recommendation: prototype with option B for speed, then move to option A if the head unit is low-end (many have a quad-core Cortex-A7/A53 and 1–2 GB RAM).</p>
+  <div class="table-wrap"><table>
+    <tr><th>Option</th><th>How it works</th><th>Pros</th><th>Cons</th></tr>
+    <tr><td>A. Native Kotlin rewrite</td><td>Jetpack Compose UI; <code>usb-serial-for-android</code> for the CANable (supports CH340); <code>BluetoothSocket</code> for the ELM327; a build step converts the DBC to JSON with cantools</td><td>Fastest on weak hardware, smallest app, handles Android's app lifecycle properly</td><td>Everything is rewritten, including decoding; Python output is needed as a reference to check the Kotlin decoder</td></tr>
+    <tr><td>B. Kotlin UI + Python core (Chaquopy)</td><td>Python runs inside the app; Kotlin supplies USB/Bluetooth transport and UI; existing Python modules are reused</td><td>Reuses tested decoding logic and DBC handling; cantools is pure Python</td><td>Decoding thousands of frames per second in Python may struggle on a cheap unit; larger app, slower startup, Kotlin–Python overhead</td></tr>
+    <tr><td>C. Termux + Textual as-is</td><td>Run the current tool in a terminal app on the head unit</td><td>Almost no new code</td><td>USB only via termux-usb, Bluetooth serial generally needs root, terminal UI is poor on touch; experiment only</td></tr>
+  </table></div>
+  <p>Either way, first refactor this repo so the logic in <code>tui.py</code> (state snapshots, graph history, view filters, BMS reset handling) is separate from the Textual widgets.</p>
+
+  <h2>Head-unit caveats</h2>
+  <p>The top risk is that the head unit's Bluetooth may not be usable by apps at all; the CANable over USB is the safer path.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Area</th><th>Caveat</th><th>What to do</th></tr>
+    <tr class="risk"><td>Bluetooth (top risk)</td><td>Many Chinese units use a separate Bluetooth module for calls and music only (HFP/A2DP), run by the vendor's app. Apps see no adapter, or one that can't open the classic serial (SPP) link the ELM327 needs. Torque Pro users report this often.</td><td>Test with a Bluetooth serial terminal app before writing code</td></tr>
+    <tr><td>USB</td><td>Some ports are charge-only or shared through a hub with a CarPlay or DVR dongle. Android asks for USB permission on every connect. CH340 clones at 2 Mbaud are unreliable on some USB stacks.</td><td>Declare the device in a <code>USB_DEVICE_ATTACHED</code> intent filter; allow a lower baud rate for the binary protocol</td></tr>
+    <tr><td>Power</td><td>Units run only with the key on (ACC). Key off, including while charging, means off or a fast-boot sleep that drops USB and Bluetooth. Live charging sessions likely won't work.</td><td>Auto-reconnect on every wake; make recording survive sudden power loss (<code>TrcWriter</code> already flushes periodically)</td></tr>
+    <tr><td>Vendor firmware</td><td>Aggressively kills background apps.</td><td>Foreground service plus battery-optimisation exemption; some firmware ignores both</td></tr>
+    <tr><td>Android version</td><td>Units often report a fake version. Android 12+ needs <code>BLUETOOTH_CONNECT</code>/<code>BLUETOOTH_SCAN</code> at runtime; scoped storage blocks arbitrary file paths.</td><td>Store .trc files in the app folder or open them via the system file picker</td></tr>
+    <tr><td>Screen</td><td>Typically 1024×600 or 1280×720 landscape, touch only, poor in sunlight.</td><td>New layout for sidebar and graphs; large touch targets on gauges; dark theme</td></tr>
+    <tr class="risk"><td>Safety</td><td>Nothing stops the BMS reset (<code>0x61E</code>) being sent while driving. Dense screens distract the driver.</td><td>Allow the reset only at vehicle speed 0; show gauges only while moving</td></tr>
+    <tr><td>ELM327 throughput</td><td>Unfiltered Live Data already drops frames; head-unit Bluetooth adds latency.</td><td>Keep per-view hardware filters</td></tr>
+    <tr><td>Startup</td><td>Parsing the 285 KB <code>ThinkCAN.dbc</code> each launch is slow on weak hardware.</td><td>Pre-convert it to a compact format at build time</td></tr>
+    <tr><td>Installing</td><td>Sideloaded APK; some units block unknown sources until a hidden factory-menu setting is changed.</td><td>Find the unit's factory menu code</td></tr>
+  </table></div>
+
+  <h2>Plan</h2>
+  <p>Start with a hardware check on the actual head unit; it decides whether Bluetooth is even an option.</p>
+  <ul class="tasks">
+    <li>Hardware check: Bluetooth serial to the ELM327 with a terminal app, and the CANable with a USB serial terminal app</li>
+    <li>Refactor this repo: separate logic from UI in <code>tui.py</code>, give the CANable buses a plug-in transport, replace python-can SLCAN with our own</li>
+    <li>Prototype with option B: trace playback first (no hardware needed), then live CAN</li>
+    <li>Measure decoding speed on the head unit, then decide whether to stay with B or move to A</li>
+    <li>Add a speed-0 interlock on the BMS reset before any in-car use</li>
+  </ul>
+
+  <h2>Alternative: a Raspberry Pi in the car</h2>
+  <p>For this codebase a Raspberry Pi is the better fit: it runs think-diag as it is, in days rather than weeks. Note that an Android Auto head unit can't run think-diag at all; only a full-Android aftermarket unit can, and only after a rewrite.</p>
+  <div class="table-wrap"><table>
+    <tr><th></th><th>Raspberry Pi</th><th>Android head unit</th></tr>
+    <tr><td>Porting effort</td><td><span class="yes">Little or none</span>: Python, Textual, pyserial, python-can and cantools run as they are</td><td>UI rewrite plus new transports, likely weeks</td></tr>
+    <tr><td>CANable over USB</td><td>Works unchanged; <code>list_ports</code> and CH340 drivers built in</td><td>Needs <code>usb-serial-for-android</code> and USB permission handling</td></tr>
+    <tr><td>ELM327 Bluetooth</td><td><code>rfcomm bind</code> works, as the README describes</td><td>May not be possible (vendor Bluetooth module)</td></tr>
+    <tr><td>Native CAN</td><td>A CAN HAT (MCP2515 or similar) on SocketCAN gives the full 500 kbit/s bus; <code>connect_bus</code> needs a small <code>socketcan</code> branch</td><td><span class="no">Not possible</span></td></tr>
+    <tr><td>Logging while charging</td><td>Possible if powered from permanent 12V</td><td>Unit is off when the key is off</td></tr>
+    <tr><td>Existing tests and traces</td><td>Run on the device as they are</td><td>Need porting</td></tr>
+  </table></div>
+  <p>Pi caveats:</p>
+  <div class="table-wrap"><table>
+    <tr><th>Area</th><th>Caveat</th><th>What to do</th></tr>
+    <tr class="risk"><td>Power and SD card</td><td>Cutting power without a clean shutdown eventually corrupts the SD card.</td><td>Read-only root filesystem (overlayfs) with traces on a separate partition or USB stick; or a car power supply with ignition sense and delayed shutdown (car PSU or UPS HAT)</td></tr>
+    <tr><td>12V battery drain</td><td>The Think's 12V (SLI) battery is small; a Pi 4 idles at about 3 W.</td><td>Sleep or wake on ignition or CAN activity if it must log during charging</td></tr>
+    <tr><td>Heat</td><td>A parked cabin can reach 60–70 °C; a Pi 5 runs hotter than a Pi 4.</td><td>Heatsink case, mounted out of direct sun</td></tr>
+    <tr><td>Boot time</td><td>About 20–40 seconds before it's usable.</td><td>Stripped-down OS image</td></tr>
+    <tr><td>Display</td><td>Textual handles clicks, so touch mostly works, but keyboard-only actions need on-screen buttons.</td><td>A dedicated touchscreen running the TUI full-screen, or <code>textual serve</code> over a Pi Wi-Fi hotspot viewed in the head unit's browser or a phone</td></tr>
+    <tr><td>Mounting and wiring</td><td>Needs a fused 12V feed, OBD or direct CAN wiring, and a secure spot.</td><td>Plan the install before buying hardware</td></tr>
+  </table></div>
+  <p>Recommended setup: a Pi 4 (or Compute Module 4 in a car enclosure) on the CANable or a CAN HAT, a read-only root filesystem, an ignition-aware power supply, and the UI shown through <code>textual serve</code> on the head unit's browser. The BMS reset (<code>0x61E</code>) speed-0 interlock still applies.</p>
+
+  <h2>Android Auto and CarPlay equivalents on Linux</h2>
+  <p>Dash (openDsh) is the best match: a Pi head unit with Android Auto built in and room for a think-diag page. Android Auto and CarPlay are projection protocols (the phone renders the interface and the car screen displays it), so the Linux equivalents either make the Pi the receiver or are a full in-car platform.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Project</th><th>Kind</th><th>What it does</th><th>Notes</th></tr>
+    <tr><td>Dash (openDsh)</td><td>Receiver</td><td>Qt-based Pi head unit with Android Auto (openauto/aasdk fork) plus media, camera and vehicle pages</td><td><span class="yes">Most relevant</span>: open source, custom pages and plugins, talks to SocketCAN</td></tr>
+    <tr><td>OpenAuto / Crankshaft</td><td>Receiver</td><td>Original open-source Android Auto receiver and a ready-to-flash image</td><td>Largely unmaintained; development moved to Dash</td></tr>
+    <tr><td>OpenAuto Pro (BlueWave Studio)</td><td>Receiver</td><td>Polished commercial version</td><td>Discontinued as I understand it; don't build on it</td></tr>
+    <tr><td>react-carplay / node-carplay</td><td>Receiver</td><td>CarPlay and wireless Android Auto on a Pi via a Carlinkit USB dongle that handles Apple authentication</td><td>The usual route to CarPlay on Linux</td></tr>
+    <tr><td>Automotive Grade Linux (AGL)</td><td>Platform</td><td>Linux Foundation in-car platform, used in production by Toyota and others; Pi 4 builds; Qt/Flutter apps</td><td>Powerful but heavy for one car</td></tr>
+    <tr><td>Android / Android Automotive on a Pi</td><td>Platform</td><td>Community AOSP builds for Pi 4/5</td><td>Android, not Linux: back to the rewrite problem</td></tr>
+  </table></div>
+  <p>With Dash on a Pi you get Android Auto from your phone for navigation and music, think-diag on the same device (a Dash page showing <code>textual serve</code> in a web view, or launched full-screen), and a CANable or CAN HAT on SocketCAN that Dash can also read for its own gauges. The reverse doesn't work: think-diag can't appear inside an existing CarPlay or Android Auto screen.</p>
+  <p>Project maintenance status is from memory; check each project's GitHub activity before committing.</p>
+  <ul class="tasks">
+    <li>Try Dash on a Pi 4 at a desk, with a <code>doc/trc</code> trace running through think-diag beside it, before wiring anything into the car</li>
+  </ul>
+</main>
+</body>
+</html>

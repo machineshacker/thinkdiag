@@ -1,0 +1,64 @@
+VERSION "CDCM private Climate CAN (MCP2515 side) - reverse engineered from CDCM SW 0x0F"
+
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+
+BS_:
+
+BU_: CDCM INV DiagnosticTester
+
+
+BO_ 125 CDCM_Climate_KeepAlive: 8 CDCM
+ SG_ KA_Byte6 : 55|8@0+ (1,0) [0|255] "" INV
+ SG_ KA_Byte7 : 63|8@0+ (1,0) [0|255] "" INV
+
+BO_ 1040 CDCM_InverterCmd: 8 CDCM
+ SG_ CompressorEnable : 22|1@0+ (1,0) [0|1] "" INV
+ SG_ InverterSetRpm : 55|8@0+ (60,0) [0|15300] "rpm" INV
+ SG_ InverterCmdByte7 : 63|8@0+ (1,0) [0|255] "" INV
+
+BO_ 766 CDCM_Debug_AC1: 8 CDCM
+ SG_ CompressorDemand : 7|8@0- (1,0) [-128|127] "%" Vector__XXX
+ SG_ CompressorMinOnTimer : 15|8@0+ (1,0) [0|255] "s" Vector__XXX
+ SG_ CompressorMinOffTimer : 23|8@0+ (1,0) [0|255] "s" Vector__XXX
+ SG_ EvaporatorTemperature : 31|16@0- (0.1,0) [-3276.8|3276.7] "degC" Vector__XXX
+ SG_ EvaporatorTarget : 47|16@0- (0.1,0) [-3276.8|3276.7] "degC" Vector__XXX
+
+BO_ 767 CDCM_Debug_AC2: 8 CDCM
+ SG_ EvapTempError : 7|8@0- (1,0) [-128|127] "" Vector__XXX
+ SG_ EvapTempDelta : 15|8@0- (1,0) [-128|127] "" Vector__XXX
+ SG_ HeaterKnobPosition : 23|8@0+ (1,0) [0|100] "%" Vector__XXX
+ SG_ ACPressureRaw : 31|8@0+ (1,0) [0|255] "" Vector__XXX
+ SG_ CondenserFanDuty : 39|8@0+ (1,0) [0|6] "" Vector__XXX
+ SG_ BlowerSpeed : 47|8@0+ (1,0) [0|4] "" Vector__XXX
+ SG_ CDCMOperationState : 55|8@0+ (1,0) [0|5] "" Vector__XXX
+ SG_ Const06 : 63|8@0+ (1,0) [0|255] "" Vector__XXX
+
+BO_ 1081 INV_Status: 8 INV
+ SG_ InverterStatus : 1|2@0+ (1,0) [0|3] "" CDCM
+ SG_ InverterActualRpm : 15|8@0+ (60,0) [0|15300] "rpm" CDCM
+ SG_ ACElectricalPower : 23|8@0+ (0.1,0) [0|25.5] "kW" CDCM
+
+BO_ 1991 Climate_DiagRequest: 8 DiagnosticTester
+
+BO_ 1999 Climate_DiagResponse: 8 INV
+
+BO_ 372 EOL_Magic_ClimateCAN: 8 DiagnosticTester
+
+
+CM_ BU_ INV "Assumed: AC compressor inverter (only CAN device on the climate bus; the PTC heater uses a wired PWM interface)";
+CM_ BO_ 125 "Sent every 20 ms. Constant payload 00 00 00 00 00 00 03 42";
+CM_ BO_ 1040 "Sent every 50 ms";
+CM_ SG_ 1040 InverterCmdByte7 "Constant 30 once the AC controller has run";
+CM_ BO_ 766 "Sent every 400 ms, alternating with 0x2FF (debug/status)";
+CM_ BO_ 767 "Sent every 400 ms, alternating with 0x2FE (debug/status)";
+CM_ BO_ 1081 "Received by CDCM. 5 s timeout -> inverter considered absent (0x40B byte5 bit4, 0x409 byte4 bit7)";
+CM_ SG_ 1081 InverterStatus "Values 2 or 3 hold compressor off for 5 s";
+CM_ BO_ 1991 "Gatewayed 1:1 from vehicle CAN 0x7C7";
+CM_ BO_ 1999 "Gatewayed 1:1 to vehicle CAN 0x7CF";
+CM_ BO_ 372 "Factory EOL test trigger: 5C A4 37 33 98 F1 (with vehicle-CAN 0x139 F1 33 98 37 5C A4 and RB6 high, within 500 ms of power-up)";
+VAL_ 767 CDCMOperationState 5 "Charge" 4 "Limphome" 3 "Shutdown" 2 "Run" 1 "On" 0 "StartUp" ;

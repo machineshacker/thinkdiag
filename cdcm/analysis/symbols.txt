@@ -1,0 +1,390 @@
+# CDCM firmware symbols (Ford/Think City CDCM R2.1, PIC18F4580, SW version byte 0x0F)
+# Format documented at the top of tools/pic18dis.py:
+#   <addr> <name> [; comment]      code label
+#   ram <addr> <name> [; comment]  RAM variable
+#   bit <addr> <bit> <name>        named bit (SFR or RAM)
+#   cmt <addr> <text>              inline comment
+#   data <start> <end> <name>      data range (not code)
+
+# =============================================================================
+# Vectors / startup
+# =============================================================================
+0004 app_entry ; application reset vector - bootloader jumps here
+0008 isr_high ; single ISR (IPEN=0): MCP2515 INT0 rx, TMR0 5ms tick + condenser fan PWM, ECAN rx
+2764 main ; main loop: see docs/CDCM_firmware.md
+1454 hw_init ; clear RAM 0x000-0x5FF, PORT/TRIS init, ADCON1=06 (AN0-AN8 analog), ADCON2=8D
+1494 int_init ; IPEN=0, PEIE, GIE, TRIS refresh
+7900 boot_entry ; CCP flash bootloader. Runs only if EE[0xFA]=0x33 and EE[0xFB]=0xFA, else jumps to 0x0004
+
+# =============================================================================
+# Internal data EEPROM
+# =============================================================================
+0402 ee_write ; W=data, [0x020]=addr
+0452 ee_read ; W=addr -> W
+
+# =============================================================================
+# Timer / scheduler
+# =============================================================================
+0486 tmr0_init ; T0CON=0xC7 (8-bit, 1:256), reload -156 -> 5 ms tick @ Fosc=32MHz
+049C tick_service ; every 10ms: decrement 20 software timers 0x041..0x054. swt_1s reload 100 -> status_040.0 1-second pulse
+
+# =============================================================================
+# Internal ECAN = vehicle CAN, 500 kbit/s
+# =============================================================================
+04D4 ecan_init ; config mode, BRGCON1/2/3 = 43/10/82 -> 500kbps @32MHz, RXB0 dbl-buffer std IDs, accept all
+0548 ecan_set_mode_ints ; W -> PIE3, CANCON=0 (normal)
+0556 ecan_write_txid ; [0x03B]=SFR lo ptr (TXBnSIDH), [0x03C]=ptr to 16-bit ID
+0594 ecan_read_rxid ; [0x016]=SFR lo ptr (RXBnSIDH), [0x017]=dest
+05D2 ecan_load_id
+05F4 ecan_load_data ; W=DLC (max 8)
+0652 ecan_tx_free ; W=buffer -> C=1 if TXBn.TXREQ clear
+0680 ecan_send ; [0x031]=TX buf 0..2, [0x032]=ID ptr, [0x033:0x034]=data ptr, W=DLC
+06C0 ecan_rx_read_id
+06D8 ecan_rx_copy_data
+074A ecan_status ; 0=not normal mode, 1=ok, 2=TX warning, 3=bus-off, 4=init failed
+14B4 ecan_manager ; state 0 init, 1 wait, 2 run: TX scheduler for 0x408/0x409/0x40B/0x045/0x77E/0x031/0x7CF
+
+# =============================================================================
+# MCP2515 = private "Climate CAN", 500 kbit/s
+# bit-banged SPI: RC3=SCK RC5=MOSI RC4=MISO RC7=/CS, INT on RB0/INT0, reset? RC6
+# =============================================================================
+0760 mcp_spi_xfer_isr
+0788 mcp_isr_read_begin
+079A mcp_isr_read_next
+079E mcp_isr_cs_high
+07A2 mcp_isr_read_status ; READ STATUS (0xA0) -> 0x013
+07B4 mcp_isr_read_rxid ; RXBnSIDH/SIDL -> 16-bit std ID
+07E4 mcp_isr_bit_modify ; BIT MODIFY (0x05) CANINTF: clear RXnIF
+07FE mcp_isr_read_8
+0820 mcp_spi_xfer
+0848 mcp_reset ; RESET (0xC0)
+0856 mcp_read_reg ; W=addr -> W
+086A mcp_read_next
+086E mcp_write_reg ; [0x039]=addr, W=value
+0882 mcp_write_next
+0886 mcp_cs_release ; /CS high, re-enable INT0
+088C mcp_read_status
+08A2 mcp_rts ; RTS (0x80|W)
+08D4 mcp_init ; reset, config, TXB/RXB ctrl=0 (accept all), CNF3/2/1=02/90/40 -> 500kbps @8MHz
+0930 mcp_set_normal ; W -> CANINTE, normal mode, retry 20x
+0970 mcp_write_txid
+09D0 mcp_load_id
+09F2 mcp_load_data
+0A34 mcp_tx_free
+0A64 mcp_send ; [0x02E]=buf, [0x02F]=ID ptr, [0x030]=data ptr, W=DLC
+0AE8 mcp_status ; 0=not normal, 1=ok, 2=TX warning, 3=bus-off
+18F2 climcan_manager ; MCP init + TX: 0x07D/20ms, 0x7C7 gateway, 0x410/50ms, 0x2FE+0x2FF alternating/200ms
+241E climcan_rx_439 ; 0x439 (compressor inverter status) -> inv_status/inv_rpm/ac_power, 5s timeout
+
+# =============================================================================
+# PORTD bit-banged SPI bus: RD0=SCK RD1=MOSI RD2=MISO
+#   RD3=/CS MCZ33879 (low-side/high-side switch), RD4=/CS 25LC640 (unused), RD5=33879 EN
+# =============================================================================
+0B64 spid_xfer
+0B8C spid_write
+0BA8 spid_read
+0BD0 ext_ee_wait_wip ; 25LC640 RDSR poll - only reachable from dead code
+0BFC ext_ee_read_begin ; 25LC640 READ - only reachable from dead code
+0C60 ext_ee_write_begin ; 25LC640 WREN+WRITE - only reachable from dead code
+1AC4 mcz33879_service ; every 100ms: write outputs (byte1=0xFF, byte2=outputs), read faults, 5x debounce -> SC/OC flags
+
+# =============================================================================
+# ADC / analog
+# =============================================================================
+13A0 adc_scan ; round-robin AN0..AN8, low-pass filtered (shift 3; 0 during startup)
+135A lpf16
+12C4 interp_tbl16 ; 10-bit x -> int16 via 17-point table, 64-count segments
+27D8 tbl_read
+data 27EE 2811 tbl_evap_ntc ; 17 x int16, evaporator NTC: ADC 0..1023 -> 80.0 .. -40.0 degC (0.1 degC)
+2340 analog_inputs ; AN2 evap NTC -> evap_temp (sensor fault after 3s), AN0 knob -> knob_pct (fault -> 50%)
+2440 blower_speed_read ; AN3 resistor ladder -> blower speed 0..4 (debounced)
+25AC ac_pressure_read ; ratiometric AN1*100/AN8 -> ac_pressure, sensor fault flag
+
+# =============================================================================
+# Application
+# =============================================================================
+0CD6 eol_selftest ; factory end-of-line test. Only if RB6 high AND magic frames 0x139+0x174 in first 500ms
+1B44 inputs_read ; RD6/RD7 demist switches (debounced), KeyRun/ACReq/WakeUp via AN4/AN6/AN7 vs supply
+1C02 demist_control ; rear: toggle, 14 min auto-off. front: press1 stage1 14 min, press2 stage2 4 min, press3 off
+1C9E ptc_sw_ready_check ; mode_flags.7 = !(BMSPTCReady && VCUPTCReady && PCUPTCReady)
+1CAE ptc_control ; PTC heater: feedback-line decoder (AN5), HV-missing LATCH to EE[0x0A], element demand, PWM on HeaterEnable
+1F40 ac_compressor_control ; evap-temp PI loop -> compressor demand % and inverter set rpm
+2292 opstate_machine ; 0 StartUp,1 On,2 Run,3 Shutdown,4 Limphome,5 Charge. RB7 = power hold
+24C2 vcan_rx_process ; decode vehicle CAN mailboxes into flags/values
+263A condenser_fan_control ; fan PWM duty from AC pressure & vehicle speed, RA4 = fan relay
+26E6 diag_handler ; 0x776 -> 0x77E. Only 03 14 FF 00 (ClearDiagnosticInformation) -> clears EE[0x0A] latch
+104E ccp_handler ; CCP 2.1 slave on 0x030/0x031, station 0x0000
+0F12 crc32_flash ; standard CRC-32 (== zlib.crc32) over flash, result big-endian
+0FB2 ccp_seed_to_key ; key = crc32_refl(seed[0..3], init 0x984F31D1, no final invert) ^ 0xA32DFE41, big-endian
+
+# =============================================================================
+# Pins
+# =============================================================================
+bit F81 0 MCP_INT
+bit F81 4 ECAN_STBY?
+bit F81 5 MCP_STBY?
+bit F81 6 EOL_TEST_PIN
+bit F81 7 POWER_HOLD
+bit F82 0 EOL_OUT_RC0
+bit F82 1 EOL_LED
+bit F82 2 CONDFAN_PWM
+bit F82 3 MCP_SCK
+bit F82 4 MCP_MISO
+bit F82 5 MCP_MOSI
+bit F82 6 MCP_RESET?
+bit F82 7 MCP_CS
+bit F83 0 SPID_SCK
+bit F83 1 SPID_MOSI
+bit F83 2 SPID_MISO
+bit F83 3 MCZ33879_CS
+bit F83 4 EXTEE_CS
+bit F83 5 MCZ33879_EN
+bit F83 6 REAR_DEMIST_SW_n
+bit F83 7 FRONT_DEMIST_SW_n
+bit F80 4 CONDFAN_RELAY
+
+# =============================================================================
+# RAM
+# =============================================================================
+ram 005 rx_id_hi ; ISR receive buffer: frame ID (big endian) ...
+ram 006 rx_id_lo
+ram 007 rx_d0
+ram 008 rx_d1
+ram 009 rx_d2
+ram 00A rx_d3
+ram 00B rx_d4
+ram 00C rx_d5
+ram 00D rx_d6
+ram 00E rx_d7
+ram 012 isr_more ; ISR: frame processed, loop again
+
+ram 040 status_040 ; see bits
+bit 040 0 TICK_1S
+bit 040 1 STARTUP_500MS
+bit 040 2 AC_PRESS_SENSOR_FAULT
+bit 040 3 ECAN_OK
+bit 040 4 CLIMCAN_OK
+bit 040 5 BMS_DISCHARGE_EN
+bit 040 6 BMS_CHARGE_EN
+bit 040 7 PCU_DCDC_ON
+ram 041 swt_1s ; software timers, 10ms units, decremented by tick_service
+ram 042 swt_042
+ram 043 swt_ecan_init
+ram 044 swt_mcp_init
+ram 045 swt_input_debounce
+ram 046 swt_33879
+ram 047 swt_startup
+ram 048 swt_bms_timeout ; 1 s without 0x301/0x303/0x305 -> BMS_DISCHARGE_EN cleared
+ram 04A swt_tx408
+ram 04B swt_tx409
+ram 04C swt_tx40B
+ram 04D swt_tx410
+ram 04E swt_tx07D
+ram 04F swt_tx2FE
+ram 050 swt_eol_blink
+ram 051 swt_ptcfb_low ; PTC feedback low-phase timer (starts at 200)
+ram 052 swt_ptcfb_high ; PTC feedback high-phase timer (starts at 200)
+ram 053 swt_condfan
+ram 054 swt_tx045
+ram 055 tick5ms ; TMR0 ISR count of 5 ms ticks
+ram 056 adc_an0 ; heater knob potentiometer
+ram 058 adc_an1 ; AC pressure sensor signal
+ram 05A adc_an2 ; evaporator NTC
+ram 05C adc_an3 ; blower switch resistor ladder
+ram 05E adc_an4 ; KeyRun (ignition) voltage
+ram 060 adc_an5 ; PTC heater feedback / fault line
+ram 062 adc_an6 ; AC request switch voltage
+ram 064 adc_an7 ; WakeUp voltage
+ram 066 adc_an8 ; 5V sensor supply reference
+ram 068 evap_temp ; int16, 0.1 degC
+ram 06A blower_speed ; 0..4
+ram 06B blower_down_evt
+ram 06C blower_up_evt
+ram 06D ac_pressure
+ram 06E knob_pct ; 0..100
+ram 06F inputs ; == 0x408 byte3
+bit 06F 0 REAR_DEMIST_SW
+bit 06F 3 FRONT_DEMIST_SW
+bit 06F 4 KEY_RUN
+bit 06F 5 AC_REQUEST
+bit 06F 6 WAKEUP
+bit 06F 7 HEATER_FAULT_IN
+ram 070 veh_speed ; 0x263 byte5, 0.5 km/h
+ram 071 ambient_temp ; 0x263 byte2, signed 0.5 degC
+ram 072 bms_dod_pct ; 0x301 sys_dod / 10
+ram 074 vflags ; see bits
+bit 074 0 RCM_FUEL_CUTOFF
+bit 074 1 BMS_PTC_READY
+bit 074 2 PCU_PTC_READY
+bit 074 3 VCU_PTC_READY
+bit 074 4 DIAG_REQ
+bit 074 5 DIAG_RESP_PENDING
+bit 074 6 AC_PRESENT
+bit 074 7 EVAP_SENSOR_OK
+ram 075 diag_resp ; 0x77E payload 0x075..0x07C
+ram 07D outovr_timeout ; output override (never set by this firmware)
+ram 07E outovr_on
+ram 07F outovr_off
+ram 082 out_sc ; MCZ33879 short-circuit flags (0x409 byte1)
+ram 083 out_oc ; MCZ33879 open-circuit flags (0x409 byte0)
+ram 084 out_sc_hist
+ram 085 out_oc_hist
+ram 086 outputs ; MCZ33879 output image (0x408 byte4, bits 2/4 swapped)
+bit 086 0 OUT_REAR_DEMIST
+bit 086 1 OUT_HEATER_ENABLE
+bit 086 2 OUT_FRONT_DEMIST2
+bit 086 3 OUT_FRONT_DEMIST1
+bit 086 4 OUT_CONDENSER_FAN
+bit 086 5 OUT_FORCED_BLOWER
+bit 086 6 OUT_HV_REQUEST
+bit 086 7 OUT_INVERTER_SUPPLY
+ram 087 opstate ; CDCMOperationState
+ram 088 mode_flags ; see bits
+bit 088 0 EVAP_SENSOR_FAULT
+bit 088 1 KNOB_FAULT
+bit 088 2 COMPRESSOR_ENABLE
+bit 088 3 TX2FF_TOGGLE
+bit 088 4 NORMAL_RUN
+bit 088 5 MAGIC_139_SEEN
+bit 088 6 MAGIC_174_SEEN
+bit 088 7 PTC_SW_NOT_READY
+ram 08A inv_comm_timeout ; reloaded to 5 (s) by every 0x439
+ram 08B inv_set_rpm ; x60 rpm
+ram 08C climcan_410_d7 ; constant 30
+ram 08D comp_demand ; 0..100 %
+ram 08E comp_min_on
+ram 08F comp_min_off
+ram 090 evap_target ; int16 0.1 degC
+ram 092 condfan_duty ; 0..6 of 30ms period
+ram 093 evap_err
+ram 094 evap_delta
+ram 095 inv_status
+ram 096 inv_rpm
+ram 097 ac_power
+ram 098 inv_fault_hold
+ram 099 ptc_pwm_phase ; 0..9, +1 every 100ms
+ram 09A flags_09A ; see bits
+bit 09A 0 PTC_HV_MISSING_LATCH
+bit 09A 1 PTC_COMM_BROKEN
+bit 09A 2 PTC_OTHER_ERROR
+bit 09A 3 ECAN_INIT_FAIL
+bit 09A 4 EXTEE_BUSY
+bit 09A 5 CCP_CONNECTED
+bit 09A 6 CCP_TEMP_DISC
+bit 09A 7 CCP_MTA_VALID
+ram 09B ptc_power ; PTCElectricalPower - never written (always 0)
+ram 09C ptc_ctrl ; PTCControlStatus 0=off 1=monitor HV 2..6=1..5 elements; PWM duty = ptc_ctrl*10%
+ram 09D ptc_feedback ; PTCFeedbackStatus 0=ok 1=HV missing 2=other 3=line open/short
+ram 09E isr_loopcnt
+ram 09F isr_pwm_cnt
+ram 0A0 eol_state
+ram 0A1 ccp_mta_lo
+ram 0A2 ccp_mta_hi
+ram 0A3 ccp_mta_ext
+ram 0A4 misc_0A4
+bit 0A4 0 CCP_SEED_ISSUED
+bit 0A4 1 CCP_UNLOCKED
+bit 0A4 2 REAR_SW_EDGE
+bit 0A4 3 FRONT_SW_EDGE
+bit 0A4 4 COMP_WAS_ON
+ram 0A5 ccp_seedkey ; 4 bytes 0x0A5..0x0A8
+ram 0A9 ccp_seed_tries ; max 10 per power cycle
+ram 0AA adc_chan_state
+ram 0AB ecan_mgr_state
+ram 0AC climcan_mgr_state
+ram 0AD mcz_last_rx
+ram 0AE mcz_stable_cnt
+ram 0AF mcz_last_tx
+ram 0B0 sw_prev
+ram 0B1 rear_demist_tmr ; 16-bit, seconds
+ram 0B3 front_demist_tmr ; 16-bit, seconds
+ram 0B5 ptc_5elem_delay ; seconds
+ram 0B6 ptcfb_state ; 0 idle, 1 timing low phase, 2 after ~50ms low, 3 after ~200ms low, 4 after ~400ms low
+ram 0B7 ptcfb_last_code ; previous decoded code - each code must be seen twice in a row (line fault: 3x)
+ram 0B8 evap_prev
+ram 0BF evap_fault_cnt
+ram 0C0 knob_fault_cnt
+ram 0C1 blower_debounce
+ram 0C2 condfan_duty_new
+ram 0C3 diag_clear_pending
+
+# vehicle CAN RX mailboxes: flag byte (bit0 = new) + 8 data bytes
+ram 100 rx263_new ; PCU_Information_0
+ram 109 rx264_new ; PCU_Information_1
+ram 112 rx301_new ; BMS_System_Data_0
+ram 11B rx303_new ; BMS_System_Data_2
+ram 124 rx305_new ; BMS_System_Data_4
+ram 12D rx310_new ; PCU_Master_Command
+ram 136 rx400_new ; RAC_HVAC_Functions (stored, never used)
+ram 13F rx440_new ; VCU_Status
+ram 148 rx030_new ; CCP CRO
+ram 149 rx030_cmd
+ram 14A rx030_ctr
+ram 14B rx030_d2
+ram 14C rx030_d3
+ram 14D rx030_d4
+ram 14E rx030_d5
+ram 14F rx030_d6
+ram 150 rx030_d7
+ram 151 rx7C7_new ; PTC/climate diag request (gatewayed to Climate CAN)
+ram 15A rx023_new ; RCM_Event
+ram 163 rx776_new ; Diagnostic_CDCM
+ram 164 rx776_d0
+ram 165 rx776_d1
+ram 166 rx776_d2
+ram 167 rx776_d3
+ram 16C tx_req_flags ; bit1 = send CCP DTO
+ram 16D ccp_dto ; 0x031 payload 0x16D..0x174
+# Climate CAN RX mailboxes
+ram 175 rx439_new ; compressor inverter status
+ram 17E rx7CF_new ; climate diag response (gatewayed to vehicle CAN)
+
+# =============================================================================
+# Inline comments for key spots
+# =============================================================================
+cmt 1724 *** 0x409 byte5: PTCHVMissing comes from EEPROM[0x0A]==1 (latched across power cycles) ***
+cmt 17AA *** 0x045 PTC_FuelCutOff: latch -> 1 "Terminate Fuel" (BMS opens contactors); comm ok -> 2; comm broken -> 0 ***
+cmt 1DB2 *** PTC code "HV missing" (~50ms low + ~50ms high) seen twice -> LATCH: EE[0x0A]=1 ***
+cmt 2700 diag request must be exactly 03 14 FF 00
+cmt 271E clear latch: EE[0x0A]=0, reply 03 54 FF 00
+cmt 1F18 vehicle in Run or charging and PTC otherwise off -> force "Monitor HV" so the latch can be re-armed
+cmt 11E2 CLEAR_MEMORY: store addr/size + marker 33 FA in EEPROM, then software reset into bootloader
+
+# 16-bit high bytes
+ram 057 adc_an0_hi
+ram 059 adc_an1_hi
+ram 05B adc_an2_hi
+ram 05D adc_an3_hi
+ram 05F adc_an4_hi
+ram 061 adc_an5_hi
+ram 063 adc_an6_hi
+ram 065 adc_an7_hi
+ram 067 adc_an8_hi
+ram 069 evap_temp_hi
+ram 091 evap_target_hi
+ram 0B2 rear_demist_tmr_hi
+ram 0B4 front_demist_tmr_hi
+ram 0B9 evap_prev_hi
+
+# =============================================================================
+# Bootloader (CCP subset on 0x030/0x031, no security)
+# =============================================================================
+79A2 bl_flash_unlock_write ; 55/AA sequence, wait WR
+79BA bl_set_tblptr ; TBLPTR = [0x226:0x227]
+79CC bl_erase_row ; 64-byte row erase
+79D2 bl_erase_range ; erase [0x224] len [0x228] in 64B rows, stops below 0x7900; row 0 re-gets goto 0x7900
+7A1A bl_ee_write
+7A20 bl_ee_read
+7A30 bl_program_bytes ; read-modify-write 8-byte holding block, keeps reset vector = goto 0x7900
+7AF0 bl_ecan_init ; 500kbps, RXF0 = 0x030 only
+7B6E bl_wait_rx ; wait for CRO. Timeout counter starts at 0xFF which never decrements -> waits forever
+7BA2 bl_dto_mta
+7BB4 bl_send_dto ; ID 0x031: FF err ctr ...
+7BD4 bl_ccp_loop ; CONNECT, DISCONNECT, EXCHANGE_ID, GET_CCP_VERSION, SET_MTA, CLEAR_MEMORY, PROGRAM_6, PROGRAM(size 0 = done)
+ram 224 bl_mta_lo
+ram 225 bl_mta_hi
+ram 228 bl_size_lo
+ram 229 bl_size_hi
+cmt 1D7A state 2 (low ~50ms): high ~50ms => HV MISSING
+cmt 1DD4 state 3 (low ~200ms): high ~100ms => OTHER FAILURE
+cmt 1E22 state 4 (low ~400ms): high ~100ms => NO PROBLEM

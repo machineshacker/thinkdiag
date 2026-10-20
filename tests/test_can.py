@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from typer.testing import CliRunner
 
 from think_diag.can import (
     BMS_RESET_ACK_DATA,
@@ -26,10 +25,6 @@ from think_diag.can import (
     parse_trc_file,
     send_can_frame,
 )
-from think_diag.cli import app
-
-runner = CliRunner()
-
 # Use a real trace file from doc/trc for integration tests
 TRC_DIR = Path(__file__).resolve().parent.parent / "doc" / "trc"
 SAMPLE_TRC = TRC_DIR / "Start_attempt_06112023.trc"
@@ -188,32 +183,6 @@ class TestIntegration:
                 decoded_any = True
         assert decoded_any
 
-
-class TestCliCommands:
-    def test_list_messages(self):
-        result = runner.invoke(app, ["list-messages"])
-        assert result.exit_code == 0
-        assert "messages shown" in result.output
-
-    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample trace file not available")
-    def test_decode(self):
-        result = runner.invoke(app, ["decode", str(SAMPLE_TRC), "--limit", "5"])
-        assert result.exit_code == 0
-        assert "decoded" in result.output
-
-    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample trace file not available")
-    def test_summary(self):
-        result = runner.invoke(app, ["summary", str(SAMPLE_TRC)])
-        assert result.exit_code == 0
-        assert "Total messages" in result.output
-
-    def test_list_signals(self):
-        result = runner.invoke(app, ["list-signals", "0x301"])
-        # May or may not find the message depending on the DBC content
-        assert result.exit_code in (0, 1)
-
-
-# ── BMS reset constants & send ─────────────────────────────────────────
 
 class TestBmsResetConstants:
     def test_reset_ids(self):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 import time
@@ -9,8 +10,13 @@ from collections import deque
 from pathlib import Path
 from threading import Lock
 
+from rich.text import Text
 from textual.app import App, ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.events import Click
+from textual.message import Message
+from textual.widget import Widget
 from textual.widgets import Button, DataTable, RichLog, Static
 from textual.worker import get_current_worker
 from textual import work
@@ -21,6 +27,15 @@ from think_diag.bms_codes import (
     decode_err_reason,
     needs_bms_reset,
 )
+from think_diag.cdcm import (
+    CDCM_DIAG_REQ_ID,
+    CDCM_DIAG_RESP_ID,
+    CDCM_ERROR_ID,
+    CDCM_PTC_ID,
+    CDCM_RESET_DATA,
+    cdcm_fault_reasons,
+    parse_cdcm_reset_response,
+)
 from datetime import datetime as _dt
 
 from think_diag.can import (
@@ -30,9 +45,8 @@ from think_diag.can import (
     BMS_RESET_ID,
     TrcMessage,
     TrcWriter,
-    open_bus,
+    connect_bus,
     decode_message,
-    find_canable_devices,
     find_fault_signals,
     find_warning_signals,
     is_signal_faulted,
@@ -41,7 +55,37 @@ from think_diag.can import (
     parse_trc_file,
     send_can_frame,
 )
-from think_diag.commands._common import format_value, THINK_LOGO
+from think_diag.elm327 import ELM327_DEFAULT_BAUD, Elm327Bus, find_elm327_ports
+from think_diag.trace import (
+    TraceEvent,
+    TraceTimeline,
+    add_recent_trace,
+    default_trace_dirs,
+    format_trace_time,
+    load_recent_traces,
+)
+from think_diag.trace_picker import LIVE_CAN, TracePickerScreen
+
+
+THINK_LOGO = r"""
+                                  .&&&;
+      :$&&&&&&&&&&&:&&&&;  $&&&& &&&&&  :&&&&&  &&&&:&&&&&  $&&&&&
+     $$$$&&&&&$$$$+&&&&&   &&&&&;&&&&+$&&&&&&&:.&&&&;&&&&$&&&&&:
+         &&&&&    ;&&&&&&&&&&&& &&&&& &&&&+&&&$&&&&:&&&&&&&&&$
+        $&&&&     &&&&&   &&&&Xx&&&& &&&&::&&&&&&&&.&&&&x:&&&&&
+        &&&&&    $&&&&.  &&&   &&$   &&&&  &&&&&&& &&&&&   &&&&&.
+                               &&&&
+                              $&&$&
+"""
+
+
+def format_value(value: object) -> str:
+    """Format a signal value for display."""
+    if isinstance(value, float):
+        if value == int(value):
+            return str(int(value))
+        return f"{value:.4g}"
+    return str(value)
 
 
 # CAN frame IDs (decimal) for each filtered view.
@@ -196,6 +240,91 @@ CDCM_IDS: set[int] = {
     1033,  # CDCM_Error    (0x409) — OC/SC faults, sensor errors
     1035,  # CDCM_ACStatus (0x40B) — AC system, inverter, heater
 }
+
+# Seconds to wait for the 0x77E / 0x61F replies during a CDCM reset.
+CDCM_RESET_TIMEOUT_S = 3.0
+# CDCM reset stages while frames are in flight (see ThinkDiagApp._cdcm_reset_stage).
+CDCM_RESET_BUSY = frozenset({"cdcm", "cdcm-reply", "bms", "bms-reply"})
+
+# Trace playback speeds cycled with -/+.
+REPLAY_SPEEDS: tuple[float, ...] = (0.25, 1.0, 4.0, 16.0, 64.0)
+# Playback timer period (s) and the most frames written to the replay log
+# per tick — at high speeds the rest are summarised as "skipped".
+REPLAY_TICK_S = 0.1
+REPLAY_LOG_MAX_PER_TICK = 100
+# Frames shown in the replay log for context after a seek.
+REPLAY_LOG_BACKLOG = 20
+
+
+class TimelineBar(Widget):
+    """Trace position strip: play state, progress bar, time and key hints.
+
+    Clicking the progress bar posts a Seek message with the clicked fraction.
+    """
+
+    class Seek(Message):
+        def __init__(self, fraction: float) -> None:
+            super().__init__()
+            self.fraction = fraction
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._state: dict | None = None
+        self._bar_x0 = 0
+        self._bar_w = 0
+
+    def set_state(
+        self,
+        *,
+        playing: bool,
+        speed: float,
+        pos_s: float,
+        duration_s: float,
+        frame: int,
+        frames: int,
+        events: int,
+    ) -> None:
+        self._state = dict(
+            playing=playing, speed=speed, pos_s=pos_s, duration_s=duration_s,
+            frame=frame, frames=frames, events=events,
+        )
+        self.refresh()
+
+    def render(self) -> Text:
+        st = self._state
+        if st is None:
+            return Text("")
+        icon = "▶" if st["playing"] else "❚❚"
+        left = f" {icon} {st['speed']:g}×  "
+        right = (
+            f"  {format_trace_time(st['pos_s'])} / "
+            f"{format_trace_time(st['duration_s'])}"
+            f"   frame {st['frame']:,}/{st['frames']:,}"
+            f"   faults {st['events']}"
+        )
+        width = self.size.width or 100
+        bar_w = max(10, width - len(left) - len(right))
+        frac = st["pos_s"] / st["duration_s"] if st["duration_s"] > 0 else 1.0
+        filled = round(max(0.0, min(1.0, frac)) * (bar_w - 1))
+        self._bar_x0, self._bar_w = len(left), bar_w
+
+        text = Text()
+        text.append(left, style="bold #ffcc44" if st["playing"] else "bold #aabbcc")
+        text.append("━" * filled, style="#cc8855")
+        text.append("●", style="bold #ffcc44")
+        text.append("─" * (bar_w - 1 - filled), style="#3b4354")
+        text.append(right, style="#ccddef")
+        text.append(
+            "\n space play/pause  ←/→ 1s  shift+←/→ 10s  -/+ speed  "
+            "home/end  f/F next/prev fault  o open trace",
+            style="#667788",
+        )
+        return text
+
+    def on_click(self, event: Click) -> None:
+        if event.y == 0 and self._bar_x0 <= event.x < self._bar_x0 + self._bar_w:
+            frac = (event.x - self._bar_x0) / max(1, self._bar_w - 1)
+            self.post_message(self.Seek(max(0.0, min(1.0, frac))))
 
 
 class ThinkDiagApp(App):
@@ -399,8 +528,37 @@ class ThinkDiagApp(App):
     /* ── Content area ────────────────────────────────── */
 
     #content {
+        height: 1fr;
         padding: 1 2;
         background: #0a0a14;
+    }
+
+    #live-record-row {
+        height: auto;
+    }
+
+    #live-replay {
+        margin-left: 2;
+    }
+
+    #trace-bar {
+        height: 2;
+        background: #12141c;
+        display: none;
+    }
+
+    #trace-bar.visible {
+        display: block;
+    }
+
+    /* Amber — opens the trace picker */
+    #btn-trace {
+        background: #cc8855;
+        color: #1a1c24;
+    }
+    #btn-trace:hover {
+        background: #ddaa77;
+        color: #1a1c24;
     }
 
     .view-title {
@@ -433,7 +591,7 @@ class ThinkDiagApp(App):
         background: #2a3040;
     }
 
-    #bms-reset-banner {
+    #bms-reset-banner, #cdcm-reset-banner {
         background: #cc2222;
         color: #ffffff;
         text-style: bold;
@@ -443,11 +601,11 @@ class ThinkDiagApp(App):
         display: none;
     }
 
-    #bms-reset-banner.visible {
+    #bms-reset-banner.visible, #cdcm-reset-banner.visible {
         display: block;
     }
 
-    #btn-bms-reset {
+    #btn-bms-reset, #btn-cdcm-reset {
         width: 100%;
         height: 3;
         margin: 0 0 1 0;
@@ -459,11 +617,11 @@ class ThinkDiagApp(App):
         display: none;
     }
 
-    #btn-bms-reset.visible {
+    #btn-bms-reset.visible, #btn-cdcm-reset.visible {
         display: block;
     }
 
-    #btn-bms-reset:hover {
+    #btn-bms-reset:hover, #btn-cdcm-reset:hover {
         background: #ee4422;
         border: none;
     }
@@ -475,6 +633,10 @@ class ThinkDiagApp(App):
 
     #btn-bms-reset.success:hover {
         background: #33aa44;
+    }
+
+    #cdcm-reset-status {
+        margin-bottom: 1;
     }
 
     #welcome {
@@ -653,20 +815,58 @@ class ThinkDiagApp(App):
 
     BINDINGS = [
         ("q", "quit", "Quit"),
+        Binding("o", "open_trace", "Open trace"),
+        # Trace transport. Priority so tables/buttons don't swallow the keys;
+        # check_action lets them fall through outside trace mode.
+        Binding("space", "play_pause", "Play/pause", priority=True),
+        Binding("left", "step(-1)", priority=True, show=False),
+        Binding("right", "step(1)", priority=True, show=False),
+        Binding("shift+left", "step(-10)", priority=True, show=False),
+        Binding("shift+right", "step(10)", priority=True, show=False),
+        Binding("home", "seek_edge('start')", priority=True, show=False),
+        Binding("end", "seek_edge('end')", priority=True, show=False),
+        Binding("minus", "speed(-1)", show=False),
+        Binding("plus,equals_sign", "speed(1)", show=False),
+        Binding("f", "jump_event(1)", show=False),
+        Binding("F,shift+f", "jump_event(-1)", show=False),
     ]
+
+    _TRACE_ACTIONS = frozenset(
+        {"play_pause", "step", "seek_edge", "speed", "jump_event"}
+    )
 
     def __init__(
         self,
         dbc_path: str | None = None,
         trc_path: str | None = None,
         tty_baudrate: int = 2_000_000,
+        interface: str = "auto",
+        port: str | None = None,
+        elm_baudrate: int = ELM327_DEFAULT_BAUD,
+        trace_dir: str | None = None,
     ):
         super().__init__()
         self.dbc_path = dbc_path
         self.trc_path = trc_path
+        # Folder to open the trace picker in at startup (think-diag <dir>).
+        self.trace_dir = trace_dir
+        # Last finished recording, offered for replay in the Live Data view.
+        self._last_recording: Path | None = None
         self.tty_baudrate = tty_baudrate
+        self.interface = interface
+        self.port = port
+        self.elm_baudrate = elm_baudrate
         self.db = None
         self.bus = None
+        # Describes the open adapter (see can.connect_bus) or None.
+        self._bus_info: dict[str, str] | None = None
+        self._bus_error: str = ""
+        self._connect_lock = asyncio.Lock()
+        # Frame IDs the ELM327 hardware filter currently passes (None = all).
+        self._adapter_filter: set[int] | None = None
+        # Bumped on every view change so slow connects can detect they
+        # were superseded by another button press.
+        self._view_gen = 0
         self._lock = Lock()
         # frame_id -> (message_name, {signal_name: value})
         self.latest_values: dict[int, tuple[str, dict[str, object]]] = {}
@@ -680,9 +880,24 @@ class ThinkDiagApp(App):
         self._bms_status_col_status = None  # ColumnKey for BMS status view
         self._bms_status_col_desc = None    # ColumnKey for BMS status view
         self._bms_reset_pending = False     # True after sending 0x61E, waiting for 0x61F
+        # CDCM reset sequence: None, "cdcm" (0x776 sent, waiting for 0x77E),
+        # "bms" (0x61E sent, waiting for 0x61F), "done" or "failed".
+        self._cdcm_reset_stage: str | None = None
+        self._cdcm_reset_attempt = 0  # invalidates timeouts of earlier attempts
         # Trace-file mode: parsed messages kept for the live-replay view.
         self._trc_messages: list[TrcMessage] = []
         self._trc_mode: bool = trc_path is not None
+        # Seekable trace state. The cursor is shared by every view: tables,
+        # gauges and BMS status show the car as of _cursor_s, the replay log
+        # streams frames as it advances, and graphs mark it.
+        self._timeline: TraceTimeline | None = None
+        self._trace_events: list[TraceEvent] = []
+        self._cursor_s: float = 0.0
+        self._cursor_count: int = 0  # frames at or before _cursor_s
+        self._playing: bool = False
+        self._speed_idx: int = REPLAY_SPEEDS.index(1.0)
+        self._play_timer = None
+        self._last_tick: float = 0.0
         # Live recording: TrcWriter when active, None when idle.
         self._trc_writer: TrcWriter | None = None
         self._trc_writer_path: Path | None = None
@@ -717,6 +932,8 @@ class ThinkDiagApp(App):
         # Main area: sidebar | connecting strip | content
         with Horizontal(id="main"):
             with Vertical(id="sidebar"):
+                yield Button("LOAD TRACE", id="btn-trace")
+                yield Static("", classes="td-gap")
                 yield Button("CONNECTIVITY", id="btn-conn")
                 yield Button("LIVE DATA", id="btn-live")
                 yield Button("CAR STATUS", id="btn-status")
@@ -734,28 +951,33 @@ class ThinkDiagApp(App):
                 yield Button("RCM", id="btn-rcm")
                 yield Button("CDCM", id="btn-cdcm")
             yield Static("", id="td-strip")
-            with Vertical(id="content"):
-                if self._trc_mode:
-                    welcome = (
-                        THINK_LOGO
-                        + f"\n\nTrace file: [bold]{Path(self.trc_path).name}[/]"
-                        + "\n\nSelect a view from the sidebar."
+            with Vertical(id="content-col"):
+                with Vertical(id="content"):
+                    if self._trc_mode:
+                        welcome = (
+                            THINK_LOGO
+                            + f"\n\nTrace file: [bold]{Path(self.trc_path).name}[/]"
+                            + "\n\nSelect a view from the sidebar."
+                        )
+                    else:
+                        welcome = THINK_LOGO + "\n\nSelect a view from the sidebar."
+                    welcome += (
+                        "\n[dim]Press [bold]O[/] or LOAD TRACE to open a .trc file.[/]"
                     )
-                else:
-                    welcome = THINK_LOGO + "\n\nSelect a view from the sidebar."
-                yield Static(welcome, id="welcome")
+                    yield Static(welcome, id="welcome")
+                yield TimelineBar(id="trace-bar")
 
         # Bottom frame: elbow + full-width bar
         with Vertical(id="td-footer"):
             with Horizontal(id="td-elbow-bottom"):
                 yield Static("", id="td-cap-bottom")
                 yield Static(
-                    "[#3b4354]\u256d\u2501\u2501[/]  [Q] QUIT",
+                    "[#3b4354]\u256d\u2501\u2501[/]  [O] OPEN TRACE   [Q] QUIT",
                     id="td-status",
                 )
             yield Static("", id="td-bar-bottom")
 
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
         self.db = load_dbc(self.dbc_path)
         self._fault_map = find_fault_signals(self.db)
         # Keep only active/present faults (drop stored, latched, history).
@@ -779,31 +1001,10 @@ class ThinkDiagApp(App):
 
         # Pre-load trace file if provided.
         if self._trc_mode:
-            self._trc_messages = parse_trc_file(self.trc_path)
-            # Populate latest_values with the last decoded value per frame ID.
-            for msg in self._trc_messages:
-                result = decode_message(self.db, msg.can_id, msg.data)
-                if result is not None:
-                    name, decoded = result
-                    self.latest_values[msg.can_id] = (name, decoded)
-            # Default the graph window to the smallest preset that fits
-            # the entire trace, so opening Charge/Discharge shows everything.
-            if self._trc_messages:
-                span = (
-                    self._trc_messages[-1].time_ms
-                    - self._trc_messages[0].time_ms
-                ) / 1000.0
-                presets = (30, 60, 300, 900, 1800, 3600, 10800, 21600)
-                fit = next((p for p in presets if p >= span), presets[-1])
-                self._graph_window_s = float(fit)
-            try:
-                title = self.query_one("#td-title", Static)
-                title.update(
-                    f"THINK-DIAG  \u2014  TRACE: {Path(self.trc_path).name}"
-                    f"  ({len(self._trc_messages)} frames)"
-                )
-            except Exception:
-                pass
+            if not await self._load_trace(Path(self.trc_path)):
+                self._exit_trace_mode()
+        elif self.trace_dir:
+            self.action_open_trace(Path(self.trace_dir))
 
     # ── helpers ───────────────────────────────────────────────────────────
 
@@ -812,22 +1013,381 @@ class ThinkDiagApp(App):
         if self._refresh_timer is not None:
             self._refresh_timer.stop()
             self._refresh_timer = None
+        self._view_gen += 1
         content = self.query_one("#content", Vertical)
         await content.remove_children()
         return content
 
+    # ── trace loading ─────────────────────────────────────────────────────
+
+    def _event_watch(self) -> dict[int, list[str]]:
+        """Signals whose onset counts as a fault event (as the Errors view)."""
+        watch = {fid: list(sigs) for fid, sigs in self._fault_map.items()}
+        edl = watch.setdefault(EDL_DATA00_ID, [])
+        for sig in ("BMS_Contactor_Conditions_Code", "BMS_Highest_Err_Reason"):
+            if sig not in edl:
+                edl.append(sig)
+        return watch
+
+    def _build_timeline(
+        self, path: Path
+    ) -> tuple[TraceTimeline, list[TraceEvent]]:
+        """Parse, decode and index a trace. Blocking — run off the UI thread."""
+        timeline = TraceTimeline(parse_trc_file(path), self.db)
+        return timeline, timeline.find_events(self._event_watch())
+
+    async def _load_trace(self, path: Path) -> bool:
+        """Load ``path`` and switch into trace mode. False (and a toast) on failure."""
+        try:
+            timeline, events = await asyncio.to_thread(self._build_timeline, path)
+        except Exception as exc:
+            self.notify(f"Could not load {path.name}: {exc}", severity="error")
+            return False
+        if not len(timeline):
+            self.notify(f"{path.name} contains no CAN frames.", severity="error")
+            return False
+        self._enter_trace_mode(path, timeline, events)
+        add_recent_trace(path)
+        return True
+
+    def _enter_trace_mode(
+        self, path: Path, timeline: TraceTimeline, events: list[TraceEvent]
+    ) -> None:
+        self._pause()
+        self._stop_can()
+        self._stop_recording()
+        self._disconnect_bus()
+        self.trc_path = str(path)
+        self._trc_mode = True
+        self._timeline = timeline
+        self._trace_events = events
+        self._trc_messages = timeline.messages
+        self._graph_history.clear()
+        # Default the graph window to the smallest preset that fits the
+        # entire trace, so opening Charge/Discharge shows everything.
+        presets = (30, 60, 300, 900, 1800, 3600, 10800, 21600)
+        fit = next((p for p in presets if p >= timeline.duration), presets[-1])
+        self._graph_window_s = float(fit)
+        self._perf_graph_window_s = float(fit)
+        # Start at the end: views show the final state, as before.
+        self._set_cursor(timeline.end)
+        self._update_title()
+        self.query_one("#trace-bar", TimelineBar).add_class("visible")
+
+    def _exit_trace_mode(self) -> None:
+        """Leave trace mode so views talk to the CAN adapter again."""
+        self._pause()
+        self._stop_can()
+        self.trc_path = None
+        self._trc_mode = False
+        self._timeline = None
+        self._trace_events = []
+        self._trc_messages = []
+        self._cursor_s = 0.0
+        self._cursor_count = 0
+        with self._lock:
+            self.latest_values = {}
+        self._graph_history.clear()
+        self._update_title()
+        self.query_one("#trace-bar", TimelineBar).remove_class("visible")
+
+    def _update_title(self) -> None:
+        try:
+            title = self.query_one("#td-title", Static)
+        except Exception:
+            return
+        if self._trc_mode and self.trc_path:
+            title.update(
+                f"THINK-DIAG  \u2014  TRACE: {Path(self.trc_path).name}"
+                f"  ({len(self._trc_messages)} frames)"
+            )
+        else:
+            title.update(
+                "[#3b4354]\u2570\u2501\u2501[/]  "
+                "THINK-DIAG  \u2014  FORD THINK CITY DIAGNOSTICS"
+            )
+
+    def action_open_trace(self, folder: Path | None = None) -> None:
+        """Open the trace picker, in ``folder`` only if given."""
+        current = Path(self.trc_path) if self.trc_path else None
+        recent = load_recent_traces()
+        if folder is not None:
+            dirs = default_trace_dirs([folder])[:1]
+        else:
+            extra = [current.parent] if current else []
+            extra += [p.parent for p in recent]
+            dirs = default_trace_dirs(extra)
+        self.push_screen(
+            TracePickerScreen(dirs, current, recent),
+            self._on_trace_picked,
+        )
+
+    async def _on_trace_picked(self, result: Path | str | None) -> None:
+        if result is None:
+            return
+        if result == LIVE_CAN:
+            if self._trc_mode:
+                self._exit_trace_mode()
+            await self._show_connectivity()
+            return
+        path = Path(result)
+        self.notify(f"Loading {path.name}\u2026", timeout=2)
+        if await self._load_trace(path):
+            await self._show_connectivity()
+
+    # ── trace playback / timeline cursor ──────────────────────────────────
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Transport keys only act on the main screen in trace mode; otherwise
+        # they fall through to the focused widget (e.g. the picker's Input).
+        if action in self._TRACE_ACTIONS:
+            return self._timeline is not None and len(self.screen_stack) == 1
+        return True
+
+    def _set_cursor(self, t: float, *, stream: bool = False) -> None:
+        """Move the timeline cursor to trace time ``t`` (seconds).
+
+        ``stream`` is used by playback: frames between the old and new
+        position are folded into latest_values and appended to the replay
+        log.  Otherwise (a seek) the state is rebuilt and views refresh now.
+        """
+        tl = self._timeline
+        if tl is None:
+            return
+        t = max(tl.start, min(tl.end, t))
+        old, new = self._cursor_count, tl.count_at(t)
+        live = self._active_view == "live"
+        if stream and new >= old:
+            with self._lock:
+                tl.apply(self.latest_values, old, new)
+            if live:
+                self._stream_frames(old, new)
+        else:
+            snapshot = tl.state_at(new)
+            with self._lock:
+                self.latest_values = snapshot
+            if live:
+                self._reset_live_log(new)
+        self._cursor_s = t
+        self._cursor_count = new
+        self._update_trace_bar()
+        if not stream:
+            self._refresh_active_view()
+
+    def _update_trace_bar(self) -> None:
+        tl = self._timeline
+        if tl is None:
+            return
+        try:
+            bar = self.query_one("#trace-bar", TimelineBar)
+        except Exception:
+            return
+        bar.set_state(
+            playing=self._playing,
+            speed=REPLAY_SPEEDS[self._speed_idx],
+            pos_s=self._cursor_s - tl.start,
+            duration_s=tl.duration,
+            frame=self._cursor_count,
+            frames=len(tl),
+            events=len(self._trace_events),
+        )
+
+    def _refresh_active_view(self) -> None:
+        """Redraw the current view immediately (after a seek)."""
+        view = self._active_view
+        if view in ("dashboard", "errors", "warnings"):
+            self._refresh_table()
+        elif view == "bms_status":
+            self._refresh_bms_status()
+        elif view == "performance":
+            self._refresh_performance()
+        elif view == "charge_discharge":
+            self._refresh_charge_discharge()
+
+    def _format_trace_frame(self, i: int) -> str | None:
+        tl = self._timeline
+        decoded = tl.decoded[i] if tl is not None else None
+        if decoded is None:
+            return None
+        msg = tl.messages[i]
+        name, signals = decoded
+        return self._format_decoded_msg(
+            msg.can_id, msg.data, name, signals, time_ms=msg.time_ms
+        )
+
+    def _stream_frames(self, lo: int, hi: int) -> None:
+        """Append frames [lo, hi) to the replay log, capped per tick."""
+        if hi - lo > REPLAY_LOG_MAX_PER_TICK:
+            skipped = hi - lo - REPLAY_LOG_MAX_PER_TICK
+            self._log_write(f"[dim]\u2026 {skipped:,} frames skipped at this speed \u2026[/]")
+            lo = hi - REPLAY_LOG_MAX_PER_TICK
+        for i in range(lo, hi):
+            text = self._format_trace_frame(i)
+            if text is not None:
+                self._log_write(text)
+
+    def _reset_live_log(self, count: int) -> None:
+        """After a seek: clear the replay log and show the frames leading up."""
+        try:
+            log = self.query_one("#live-log", RichLog)
+        except Exception:
+            return
+        log.clear()
+        tl = self._timeline
+        lo = max(0, count - REPLAY_LOG_BACKLOG)
+        for i in range(lo, count):
+            text = self._format_trace_frame(i)
+            if text is not None:
+                log.write(text)
+        pos = format_trace_time(self._cursor_s - tl.start) if tl else ""
+        log.write(f"[bold #cc8855]\u2500\u2500 {pos} \u2500\u2500[/]")
+
+    def _play(self) -> None:
+        tl = self._timeline
+        if tl is None or self._playing:
+            return
+        if self._cursor_count >= len(tl):
+            self._set_cursor(tl.start)
+        self._playing = True
+        self._last_tick = time.monotonic()
+        self._play_timer = self.set_interval(REPLAY_TICK_S, self._playback_tick)
+        self._update_trace_bar()
+
+    def _pause(self) -> None:
+        if self._play_timer is not None:
+            self._play_timer.stop()
+            self._play_timer = None
+        if self._playing:
+            self._playing = False
+            self._update_trace_bar()
+
+    def _playback_tick(self) -> None:
+        tl = self._timeline
+        if tl is None or not self._playing:
+            return
+        now = time.monotonic()
+        dt, self._last_tick = now - self._last_tick, now
+        self._set_cursor(
+            self._cursor_s + dt * REPLAY_SPEEDS[self._speed_idx], stream=True
+        )
+        if self._cursor_count >= len(tl):
+            self._pause()
+            if self._active_view == "live":
+                self._log_write(
+                    f"\n[bold green]Replay complete \u2014 {len(tl):,} frames.[/]"
+                )
+
+    def action_play_pause(self) -> None:
+        if self._playing:
+            self._pause()
+        else:
+            self._play()
+
+    def action_step(self, seconds: float) -> None:
+        self._set_cursor(self._cursor_s + seconds)
+
+    def action_seek_edge(self, edge: str) -> None:
+        tl = self._timeline
+        if tl is not None:
+            self._set_cursor(tl.start if edge == "start" else tl.end)
+
+    def action_speed(self, delta: int) -> None:
+        self._speed_idx = max(0, min(len(REPLAY_SPEEDS) - 1, self._speed_idx + delta))
+        self._update_trace_bar()
+
+    def action_jump_event(self, direction: int) -> None:
+        """Seek to the next (1) or previous (-1) fault onset."""
+        tl = self._timeline
+        if tl is None:
+            return
+        eps = 1e-6
+        if direction > 0:
+            hits = [e for e in self._trace_events if e.time_s > self._cursor_s + eps]
+            target = hits[0].time_s if hits else None
+        else:
+            hits = [e for e in self._trace_events if e.time_s < self._cursor_s - eps]
+            target = hits[-1].time_s if hits else None
+        if target is None:
+            where = "later" if direction > 0 else "earlier"
+            self.notify(f"No {where} fault events in this trace.", timeout=3)
+            return
+        self._pause()
+        self._set_cursor(target)
+        same = [e.text for e in self._trace_events if e.time_s == target]
+        extra = f"\n+{len(same) - 4} more" if len(same) > 4 else ""
+        self.notify(
+            "\n".join(same[:4]) + extra,
+            title=f"Fault at {format_trace_time(target - tl.start)}",
+            severity="warning",
+        )
+
+    def on_timeline_bar_seek(self, message: TimelineBar.Seek) -> None:
+        tl = self._timeline
+        if tl is not None:
+            self._set_cursor(tl.start + message.fraction * tl.duration)
+
     def _ensure_bus(self) -> bool:
-        """Connect to the CAN bus if not already connected."""
+        """Connect to a CAN adapter if not already connected.
+
+        Prefers a CANable on USB; falls back to a paired ELM327 Bluetooth
+        adapter (see can.connect_bus).  Blocking — opening a Bluetooth
+        adapter can take several seconds, so views go via _require_bus.
+        """
         if self.bus is not None:
             return True
-        devices = find_canable_devices()
-        if not devices:
-            return False
         try:
-            self.bus = open_bus(devices[0]["port"], tty_baudrate=self.tty_baudrate)
-            return True
-        except Exception:
+            self.bus, self._bus_info = connect_bus(
+                self.interface,
+                self.port,
+                tty_baudrate=self.tty_baudrate,
+                elm_baudrate=self.elm_baudrate,
+            )
+        except Exception as exc:
+            self._bus_error = str(exc)
             return False
+        self._bus_error = ""
+        self._adapter_filter = None
+        return True
+
+    async def _require_bus(
+        self, content: Vertical, filter_ids: set[int] | None = None
+    ) -> bool:
+        """Connect (off the UI thread) and narrow the adapter's frame filter.
+
+        Mounts an error into ``content`` on failure.  Returns True when the
+        calling view should carry on rendering — False if no adapter could be
+        opened or another view was selected while connecting.
+        """
+        gen = self._view_gen
+        notice = None
+        if self.bus is None:
+            notice = Static("[dim]Connecting to CAN adapter…[/]")
+            await content.mount(notice)
+        async with self._connect_lock:
+            ok = await asyncio.to_thread(self._ensure_bus)
+            if ok and isinstance(self.bus, Elm327Bus):
+                wanted = set(filter_ids) if filter_ids else None
+                if wanted != self._adapter_filter:
+                    try:
+                        await asyncio.to_thread(self.bus.set_filter, wanted)
+                        self._adapter_filter = wanted
+                    except Exception as exc:
+                        self._bus_error = f"ELM327 filter setup failed: {exc}"
+                        ok = False
+        if gen != self._view_gen:
+            return False
+        if notice is not None:
+            await notice.remove()
+        if not ok:
+            await content.mount(
+                Static(
+                    "[bold red]No CAN adapter.[/] "
+                    f"{self._bus_error}\n\n"
+                    "Connect a CANable USB adapter or pair an ELM327 "
+                    "Bluetooth adapter and try again."
+                )
+            )
+        return ok
 
     def _disconnect_bus(self) -> None:
         """Shut down the CAN bus and clear cached data."""
@@ -837,6 +1397,8 @@ class ThinkDiagApp(App):
             except Exception:
                 pass
             self.bus = None
+        self._bus_info = None
+        self._adapter_filter = None
         self.latest_values.clear()
 
     @work(thread=True, exclusive=True, group="can")
@@ -863,11 +1425,18 @@ class ThinkDiagApp(App):
         if btn == "btn-bms-reset":
             self._send_bms_reset()
             return
+        if btn == "btn-cdcm-reset":
+            self._start_cdcm_reset()
+            return
 
         # Recording toggle in the Live Data view — keeps the CAN reader
         # running so the recording starts/stops without dropping frames.
         if btn == "live-record":
             self._toggle_recording()
+            return
+        if btn == "live-replay" and self._last_recording is not None:
+            self._stop_can()
+            await self._on_trace_picked(self._last_recording)
             return
 
         # Charge/Discharge sub-controls — keep the CAN reader running so
@@ -949,10 +1518,16 @@ class ThinkDiagApp(App):
                 self._refresh_performance()
             return
 
+        if btn == "btn-trace":
+            self.action_open_trace()
+            return
+
         self._stop_can()
 
         if btn == "btn-conn":
-            self._disconnect_bus()
+            # In trace mode latest_values holds the trace state — keep it.
+            if not self._trc_mode:
+                self._disconnect_bus()
             await self._show_connectivity()
         elif btn == "btn-live":
             await self._show_live()
@@ -979,7 +1554,7 @@ class ThinkDiagApp(App):
         elif btn == "btn-rcm":
             await self._show_table("dashboard", "RCM", RCM_IDS)
         elif btn == "btn-cdcm":
-            await self._show_table("dashboard", "CDCM", CDCM_IDS)
+            await self._show_cdcm()
 
     # ── connectivity view ─────────────────────────────────────────────────
 
@@ -989,43 +1564,113 @@ class ThinkDiagApp(App):
 
         if self._trc_mode:
             trc = Path(self.trc_path)
+            tl = self._timeline
             unique_ids = {m.can_id for m in self._trc_messages}
-            decoded_ids = set(self.latest_values.keys())
+            decoded_ids = {
+                m.can_id for m, d in zip(tl.messages, tl.decoded) if d is not None
+            } if tl else set()
+            try:
+                size = f"{trc.stat().st_size / 1024:.1f} KB"
+            except OSError:
+                size = "?"
             lines = [
                 "[bold green]Trace File Loaded[/]\n",
                 f"  File:            {trc.name}",
-                f"  Size:            {trc.stat().st_size / 1024:.1f} KB",
+                f"  Folder:          {trc.parent}",
+                f"  Size:            {size}",
                 f"  Total frames:    {len(self._trc_messages)}",
                 f"  Unique CAN IDs:  {len(unique_ids)}",
                 f"  Decoded IDs:     {len(decoded_ids)}",
             ]
-            if self._trc_messages:
-                span = self._trc_messages[-1].time_ms - self._trc_messages[0].time_ms
-                lines.append(f"  Time span:       {span / 1000:.1f} s")
+            if tl:
+                lines.append(f"  Time span:       {tl.duration:.1f} s")
+                lines.append(f"  Fault events:    {len(self._trace_events)}")
+            lines.append(
+                "\n[dim]Every view shows the car as of the timeline cursor "
+                "below.\nSpace plays the trace, \u2190/\u2192 step, "
+                "f jumps to the next fault onset, o opens another trace.[/]"
+            )
+            if self._trace_events and tl:
+                lines.append("\n[bold]Fault onsets[/]")
+                for ev in self._trace_events[:12]:
+                    lines.append(
+                        f"  [#ffcc44]{format_trace_time(ev.time_s - tl.start):>8}[/]  {ev.text}"
+                    )
+                if len(self._trace_events) > 12:
+                    lines.append(f"  [dim]\u2026 {len(self._trace_events) - 12} more[/]")
             text = "\n".join(lines)
             await content.mount(
                 Static("[bold]Trace File Info[/]\n", classes="view-title")
             )
         else:
-            devices = find_canable_devices()
-            if devices:
-                lines = ["[bold green]CANable Device Connected[/]\n"]
-                for dev in devices:
-                    lines.append(f"  Port:         {dev['port']}")
-                    lines.append(f"  VID:PID:      {dev['vid']}:{dev['pid']}")
-                    lines.append(f"  Manufacturer: {dev['manufacturer']}")
-                    lines.append(f"  Product:      {dev['product']}")
-                text = "\n".join(lines)
-            else:
-                text = (
-                    "[bold red]No CANable devices found.[/]\n\n"
-                    "Connect a CANable USB-CAN adapter and press the button again."
-                )
             await content.mount(
                 Static("[bold]Connectivity Test[/]\n", classes="view-title")
             )
+            gen = self._view_gen
+            notice = Static("[dim]Connecting to CAN adapter\u2026[/]")
+            await content.mount(notice)
+            async with self._connect_lock:
+                ok = await asyncio.to_thread(self._ensure_bus)
+                voltage = ""
+                if ok and isinstance(self.bus, Elm327Bus):
+                    try:
+                        voltage = await asyncio.to_thread(self.bus.read_voltage)
+                    except Exception:
+                        pass
+            if gen != self._view_gen:
+                return
+            await notice.remove()
+            text = self._connectivity_text(ok, voltage)
 
         await content.mount(Static(text))
+
+    def _connectivity_text(self, connected: bool, voltage: str = "") -> str:
+        """Describe the open adapter, or what was searched for on failure."""
+        info = self._bus_info or {}
+        if connected and info.get("kind") == "elm327":
+            lines = [
+                "[bold green]ELM327 Adapter Connected[/]\n",
+                f"  Port:         {info['port']}",
+                f"  Adapter:      {info.get('description', '')}",
+                f"  Firmware:     {info.get('version', '')}",
+            ]
+            if voltage:
+                lines.append(f"  Battery:      {voltage}")
+            lines.append(
+                "\n[dim]Bluetooth ELM327 links are slow: views filter the bus "
+                "to the frames they need.[/]"
+            )
+            return "\n".join(lines)
+        if connected and info.get("kind") == "sim":
+            return (
+                "[bold green]Simulated Car Connected[/]\n\n"
+                "  CDCM: original firmware in the PIC18 emulator (cdcm/), "
+                "PTC HV-missing fault latched\n"
+                "  BMS:  model — PTC Heater Fault while the CDCM terminates fuel, "
+                "reset via 0x61E\n\n"
+                "[dim]Open CDCM to try the reset sequence.[/]"
+            )
+        if connected:
+            return "\n".join([
+                "[bold green]CANable Device Connected[/]\n",
+                f"  Port:         {info.get('port', '')}",
+                f"  VID:PID:      {info.get('vid', '')}:{info.get('pid', '')}",
+                f"  Manufacturer: {info.get('manufacturer', '')}",
+                f"  Product:      {info.get('product', '')}",
+            ])
+
+        lines = [f"[bold red]No CAN adapter connected.[/]\n\n  {self._bus_error}\n"]
+        elm_ports = find_elm327_ports()
+        if elm_ports:
+            lines.append("  ELM327 Bluetooth ports seen:")
+            lines += [f"    {p['port']}  ({p['description']})" for p in elm_ports]
+            lines.append("")
+        lines.append(
+            "Connect a CANable USB-CAN adapter, or pair an ELM327 Bluetooth\n"
+            "adapter in your system settings, then press the button again.\n"
+            "Use --port to pick an adapter that is not detected automatically."
+        )
+        return "\n".join(lines)
 
     # ── live streaming view ───────────────────────────────────────────────
 
@@ -1039,27 +1684,41 @@ class ThinkDiagApp(App):
                 Static(f"[bold]{title}[/]\n", classes="view-title")
             )
             await content.mount(
-                RichLog(id="live-log", highlight=True, markup=True)
+                RichLog(id="live-log", highlight=True, markup=True, max_lines=5000)
             )
-            self._replay_trc()
+            # Replay follows the shared cursor: rewind if it's parked at the
+            # end, show the frames leading up to it, then play.
+            tl = self._timeline
+            if tl is not None and self._cursor_count >= len(tl):
+                self._set_cursor(tl.start)
+            else:
+                self._reset_live_log(self._cursor_count)
+            self._play()
             return
 
-        if not self._ensure_bus():
-            await content.mount(
-                Static(
-                    "[bold red]No CANable device.[/] "
-                    "Connect a device and try again."
-                )
-            )
+        if not await self._require_bus(content):
             return
 
         await content.mount(
             Static("[bold]Live Data — All Messages[/]\n", classes="view-title")
         )
+        if isinstance(self.bus, Elm327Bus):
+            await content.mount(
+                Static(
+                    "[dim]ELM327: an unfiltered bus overruns the adapter, so "
+                    "some frames will be dropped. Filtered views are complete.[/]"
+                )
+            )
         record_label = (
             "STOP RECORDING" if self._trc_writer is not None else "RECORD .TRC"
         )
-        await content.mount(Button(record_label, id="live-record"))
+        replay = Button("REPLAY RECORDING", id="live-replay")
+        replay.display = self._last_recording is not None
+        await content.mount(
+            Horizontal(
+                Button(record_label, id="live-record"), replay, id="live-record-row"
+            )
+        )
         await content.mount(Static("", id="live-record-status"))
         if self._trc_writer is not None:
             self._update_record_status()
@@ -1084,44 +1743,6 @@ class ThinkDiagApp(App):
             unit_str = f" {unit}" if unit else ""
             parts.append(f"  [cyan]{sig}[/]: {format_value(val)}{unit_str}")
         return "\n".join(parts)
-
-    @work(thread=True, exclusive=True, group="can")
-    def _replay_trc(self) -> None:
-        """Replay trace-file messages into the live log with original timing."""
-        worker = get_current_worker()
-        if not self._trc_messages:
-            self.call_from_thread(self._log_write, "[dim]No messages in trace file.[/]")
-            return
-
-        base_time = self._trc_messages[0].time_ms
-        replay_start = time.monotonic()
-
-        for msg in self._trc_messages:
-            if worker.is_cancelled:
-                break
-
-            # Wait to match original timing offset.
-            target = (msg.time_ms - base_time) / 1000.0
-            elapsed = time.monotonic() - replay_start
-            if target > elapsed:
-                time.sleep(target - elapsed)
-            if worker.is_cancelled:
-                break
-
-            result = decode_message(self.db, msg.can_id, msg.data)
-            if result is None:
-                continue
-            name, decoded = result
-            text = self._format_decoded_msg(
-                msg.can_id, msg.data, name, decoded, time_ms=msg.time_ms,
-            )
-            self.call_from_thread(self._log_write, text)
-
-        if not worker.is_cancelled:
-            self.call_from_thread(
-                self._log_write,
-                f"\n[bold green]Replay complete — {len(self._trc_messages)} frames.[/]",
-            )
 
     @work(thread=True, exclusive=True, group="can")
     def _read_can_live(self) -> None:
@@ -1157,17 +1778,28 @@ class ThinkDiagApp(App):
             )
             self.call_from_thread(self._log_write, text)
 
+    def _stop_recording(self) -> None:
+        """Close the active .trc recording, if any."""
+        if self._trc_writer is not None:
+            try:
+                self._trc_writer.close()
+            except Exception:
+                pass
+        self._trc_writer = None
+        self._trc_writer_path = None
+
     def _toggle_recording(self) -> None:
         """Start or stop a .trc recording from the Live Data view."""
         if self._trc_writer is not None:
             path = self._trc_writer_path
             count = self._trc_writer.msg_count
-            try:
-                self._trc_writer.close()
-            except Exception:
-                pass
-            self._trc_writer = None
-            self._trc_writer_path = None
+            self._stop_recording()
+            if count:
+                self._last_recording = path
+                try:
+                    self.query_one("#live-replay", Button).display = True
+                except Exception:
+                    pass
             try:
                 btn = self.query_one("#live-record", Button)
                 btn.label = "RECORD .TRC"
@@ -1178,6 +1810,7 @@ class ThinkDiagApp(App):
                 status.update(
                     f"[dim]Saved [bold]{path.name}[/] "
                     f"({count} frames).[/]"
+                    + (" [dim]REPLAY RECORDING opens it.[/]" if count else "")
                 )
             except Exception:
                 pass
@@ -1235,13 +1868,13 @@ class ThinkDiagApp(App):
         self._view_filter = filter_ids
         content = await self._clear_content()
 
-        if not self._trc_mode and not self._ensure_bus():
-            await content.mount(
-                Static(
-                    "[bold red]No CANable device.[/] "
-                    "Connect a device and try again."
-                )
-            )
+        if view_type == "errors":
+            adapter_ids = set(self._fault_map)
+        elif view_type == "warnings":
+            adapter_ids = set(self._warning_map)
+        else:
+            adapter_ids = filter_ids
+        if not self._trc_mode and not await self._require_bus(content, adapter_ids):
             return
 
         if self._trc_mode:
@@ -1263,11 +1896,12 @@ class ThinkDiagApp(App):
             self._dashboard_row_keys = set()
 
         if self._trc_mode:
-            # Data is already in latest_values — fill the table once.
+            # latest_values follows the timeline cursor; keep redrawing so
+            # playback shows up.
             self._refresh_table()
         else:
             self._read_can_bg()
-            self._refresh_timer = self.set_interval(0.5, self._refresh_table)
+        self._refresh_timer = self.set_interval(0.5, self._refresh_table)
 
     @work(thread=True, exclusive=True, group="can")
     def _read_can_bg(self) -> None:
@@ -1289,6 +1923,7 @@ class ThinkDiagApp(App):
             ):
                 self._bms_reset_pending = False
                 self.call_from_thread(self._on_bms_reset_ack)
+            self._check_cdcm_reset_reply(frame.arbitration_id, bytes(frame.data))
 
             result = decode_message(self.db, frame.arbitration_id, frame.data)
             if result is None:
@@ -1500,6 +2135,18 @@ class ThinkDiagApp(App):
                     self._graph_history[key] = hist
                 hist.append((ts, float(val)))
 
+    def _trace_chart_range(self, window: float) -> tuple[float, float]:
+        """Chart span in trace time: from the trace start when the whole
+        trace fits, otherwise centred on the cursor and clamped to the trace.
+        """
+        tl = self._timeline
+        if window >= tl.duration:
+            t_start = tl.start
+        else:
+            t_start = self._cursor_s - window / 2
+            t_start = max(tl.start, min(tl.end - window, t_start))
+        return t_start, t_start + window
+
     def _format_window(self, window_s: float | None = None) -> str:
         s = self._graph_window_s if window_s is None else window_s
         if s < 60:
@@ -1513,6 +2160,7 @@ class ThinkDiagApp(App):
     _CHART_FRAME = "#cc8855"
     _CHART_GRID = "#1f2530"
     _CHART_AXIS = "#aabbcc"
+    _CHART_CURSOR = "#ccddef"
     _CHART_PALETTE = (
         "#ffcc44",  # amber
         "#5bb4e5",  # cyan
@@ -1542,12 +2190,16 @@ class ThinkDiagApp(App):
                 "Click a signal button above to plot it.[/]"
             )
 
-        if self._trc_mode:
-            now = self._trc_messages[-1].time_ms / 1000.0 if self._trc_messages else 0.0
-        else:
-            now = time.monotonic()
-
         window = window_s
+        # Live: the window ends now. Trace: it's placed around the timeline
+        # cursor, which is drawn as a marker column.
+        cursor = None
+        if self._trc_mode and self._timeline is not None:
+            t_start, t_end = self._trace_chart_range(window)
+            cursor = self._cursor_s
+        else:
+            t_end = time.monotonic()
+            t_start = t_end - window
         W = self._CHART_WIDTH
         H = self._CHART_HEIGHT
         FRAME = self._CHART_FRAME
@@ -1576,11 +2228,14 @@ class ThinkDiagApp(App):
             except (KeyError, AttributeError):
                 msg_name = f"0x{fid:X}"
             history = self._graph_history.get(f"{fid}:{sig}") or []
-            recent = [(t, v) for t, v in history if t >= now - window]
+            recent = [(t, v) for t, v in history if t_start <= t <= t_end]
             if recent:
                 vals = [v for _, v in recent]
                 vmin, vmax = min(vals), max(vals)
                 cur = recent[-1][1]
+                if cursor is not None:
+                    before = [v for t, v in recent if t <= cursor]
+                    cur = before[-1] if before else None
             else:
                 vmin = vmax = cur = None
             sig_data.append({
@@ -1614,15 +2269,21 @@ class ThinkDiagApp(App):
                 elif on_v:
                     grid[r][c] = ("┊", GRID)
 
-        # Plot connected lines per signal.
         bin_size = window / W
+        cursor_col = None
+        if cursor is not None and t_start <= cursor <= t_end:
+            cursor_col = min(W - 1, int((cursor - t_start) / bin_size))
+            for r in range(H):
+                grid[r][cursor_col] = ("┃", self._CHART_CURSOR)
+
+        # Plot connected lines per signal.
         for d in sig_data:
             if not d["recent"] or d["vmin"] is None:
                 continue
             rng = (d["vmax"] - d["vmin"]) or 1.0
             col_rows: list[int | None] = [None] * W
             for col in range(W):
-                t0 = now - window + col * bin_size
+                t0 = t_start + col * bin_size
                 t1 = t0 + bin_size
                 col_vals = [v for (t, v) in d["recent"] if t0 <= t < t1]
                 if col_vals:
@@ -1631,9 +2292,11 @@ class ThinkDiagApp(App):
                     row = int(round((1 - norm) * (H - 1)))
                     col_rows[col] = max(0, min(H - 1, row))
 
-            # Forward-fill empty columns so the line stays continuous.
+            # Forward-fill empty columns so the line stays continuous, but
+            # not past the last sample (a trace that ends mid-window).
+            last_col = min(W - 1, int((d["recent"][-1][0] - t_start) / bin_size))
             last = None
-            for col in range(W):
+            for col in range(last_col + 1):
                 if col_rows[col] is None and last is not None:
                     col_rows[col] = last
                 elif col_rows[col] is not None:
@@ -1715,11 +2378,16 @@ class ThinkDiagApp(App):
                 y_marker = ""
             legend.append(f"[{d['color']}]●[/] [bold]{d['sig'][:24]}[/]{y_marker}")
             legend.append(f"   [dim]{d['msg_name'][:30]}[/]")
-            if d["cur"] is not None:
+            if d["cur"] is not None and d["vmin"] is not None:
                 unit_str = f" {d['unit']}" if d["unit"] else ""
                 legend.append(
                     f"   [bold {d['color']}]{d['cur']:>9.2f}[/]{unit_str}"
                 )
+                legend.append(
+                    f"   [dim]{d['vmin']:.2f} .. {d['vmax']:.2f}[/]"
+                )
+            elif d["vmin"] is not None:
+                legend.append("   [dim]-- at cursor[/]")
                 legend.append(
                     f"   [dim]{d['vmin']:.2f} .. {d['vmax']:.2f}[/]"
                 )
@@ -1757,8 +2425,15 @@ class ThinkDiagApp(App):
             )
         out.append("".join(unit_parts))
 
-        # Frame top.
-        out.append(f"{left_pad}[{FRAME}]╭{'─' * W}╮[/]")
+        # Frame top, with a ▼ over the cursor column in trace mode.
+        if cursor_col is not None:
+            top = (
+                f"[{FRAME}]╭{'─' * cursor_col}[/][bold {self._CHART_CURSOR}]▼[/]"
+                f"[{FRAME}]{'─' * (W - cursor_col - 1)}╮[/]"
+            )
+        else:
+            top = f"[{FRAME}]╭{'─' * W}╮[/]"
+        out.append(f"{left_pad}{top}")
 
         n_rows = max(H, len(legend))
         for i in range(n_rows):
@@ -1804,15 +2479,22 @@ class ThinkDiagApp(App):
         out.append(f"{left_pad}[{FRAME}]╰{'─' * W}╯[/]")
 
         # X-axis time labels: -window, -half, now (positioned within W+2).
-        win_label = f"-{self._format_window(window)}"
-        half = window / 2
-        if half < 60:
-            half_label = f"-{int(half)}s"
-        elif half < 3600:
-            half_label = f"-{int(half / 60)}m"
+        # Trace mode labels absolute trace time instead.
+        if cursor is not None:
+            t0 = self._timeline.start
+            win_label = format_trace_time(t_start - t0)
+            half_label = format_trace_time((t_start + t_end) / 2 - t0)
+            right_label = format_trace_time(t_end - t0)
         else:
-            half_label = f"-{int(half / 3600)}h"
-        right_label = "now"
+            win_label = f"-{self._format_window(window)}"
+            half = window / 2
+            if half < 60:
+                half_label = f"-{int(half)}s"
+            elif half < 3600:
+                half_label = f"-{int(half / 60)}m"
+            else:
+                half_label = f"-{int(half / 3600)}h"
+            right_label = "now"
         plain = [" "] * (W + 2)
         for i, ch in enumerate(win_label):
             if i < len(plain):
@@ -2073,13 +2755,7 @@ class ThinkDiagApp(App):
         self._view_filter = PERFORMANCE_IDS
         content = await self._clear_content()
 
-        if not self._trc_mode and not self._ensure_bus():
-            await content.mount(
-                Static(
-                    "[bold red]No CANable device.[/] "
-                    "Connect a device and try again."
-                )
-            )
+        if not self._trc_mode and not await self._require_bus(content, PERFORMANCE_IDS):
             return
 
         title = "Performance"
@@ -2187,13 +2863,9 @@ class ThinkDiagApp(App):
         self._view_filter = CHARGE_DISCHARGE_IDS
         content = await self._clear_content()
 
-        if not self._trc_mode and not self._ensure_bus():
-            await content.mount(
-                Static(
-                    "[bold red]No CANable device.[/] "
-                    "Connect a device and try again."
-                )
-            )
+        if not self._trc_mode and not await self._require_bus(
+            content, CHARGE_DISCHARGE_IDS
+        ):
             return
 
         self._graphable = self._build_graphable_signals(CHARGE_DISCHARGE_GRAPH_IDS)
@@ -2339,13 +3011,10 @@ class ThinkDiagApp(App):
         self._view_filter = {EDL_DATA00_ID, 0x611}
         content = await self._clear_content()
 
-        if not self._trc_mode and not self._ensure_bus():
-            await content.mount(
-                Static(
-                    "[bold red]No CANable device.[/] "
-                    "Connect a device and try again."
-                )
-            )
+        # Also pass the reset ack so a late 0x61F is still seen.
+        if not self._trc_mode and not await self._require_bus(
+            content, self._view_filter | {BMS_RESET_ACK_ID}
+        ):
             return
 
         title = "BMS Status (EDL_Data00/01 — 0x610, 0x611)"
@@ -2373,7 +3042,7 @@ class ThinkDiagApp(App):
             self._refresh_bms_status()
         else:
             self._read_can_bg()
-            self._refresh_timer = self.set_interval(0.5, self._refresh_bms_status)
+        self._refresh_timer = self.set_interval(0.5, self._refresh_bms_status)
 
     def _refresh_bms_status(self) -> None:
         """Update the BMS status table from latest values."""
@@ -2468,16 +3137,26 @@ class ThinkDiagApp(App):
             pass
 
         self._bms_reset_pending = True
+        self._transmit_bms_reset()
+
+    @work(thread=True, group="bms-reset")
+    def _transmit_bms_reset(self) -> None:
+        """Send 0x61E off the UI thread — an ELM327 send takes ~1 s."""
         try:
-            send_can_frame(self.bus, BMS_RESET_ID, BMS_RESET_DATA)
+            send_can_frame(
+                self.bus, BMS_RESET_ID, BMS_RESET_DATA, response_id=BMS_RESET_ACK_ID
+            )
         except Exception:
             self._bms_reset_pending = False
-            try:
-                reset_btn = self.query_one("#btn-bms-reset", Button)
-                reset_btn.label = "RESET FAILED — TRY AGAIN"
-                reset_btn.disabled = False
-            except Exception:
-                pass
+            self.call_from_thread(self._on_bms_reset_failed)
+
+    def _on_bms_reset_failed(self) -> None:
+        try:
+            reset_btn = self.query_one("#btn-bms-reset", Button)
+            reset_btn.label = "RESET FAILED — TRY AGAIN"
+            reset_btn.disabled = False
+        except Exception:
+            pass
 
     def _on_bms_reset_ack(self) -> None:
         """Called from the CAN reader thread when 0x61F ack is received."""
@@ -2498,16 +3177,199 @@ class ThinkDiagApp(App):
         if self._active_view == "bms_status":
             await self._show_bms_status()
 
+    # ── CDCM view and reset ──────────────────────────────────────────────
+    #
+    # A latched PTCHVMissing in the CDCM makes the BMS open the contactors
+    # (PTC Heater Fault, 43/47).  Reset: 0x776 ClearDiagnosticInformation,
+    # confirmed by 0x77E 03 54 FF 00, then the BMS reset 0x61E, confirmed by
+    # the 0x61F ack.  See cdcm/docs/CDCM_firmware.md.
+
+    async def _show_cdcm(self) -> None:
+        self._active_view = "cdcm"
+        self._view_filter = CDCM_IDS
+        if self._cdcm_reset_stage in ("done", "failed"):
+            self._cdcm_reset_stage = None
+        content = await self._clear_content()
+
+        # The adapter also passes the BMS codes and both reset replies.
+        adapter_ids = CDCM_IDS | {EDL_DATA00_ID, CDCM_DIAG_RESP_ID, BMS_RESET_ACK_ID}
+        if not self._trc_mode and not await self._require_bus(content, adapter_ids):
+            return
+
+        title = "CDCM"
+        if self._trc_mode:
+            title += "  [dim](trace)[/]"
+        await content.mount(Static(f"[bold]{title}[/]\n", classes="view-title"))
+        await content.mount(Static("", id="cdcm-reset-banner"))
+        await content.mount(Button("RESET CDCM", id="btn-cdcm-reset"))
+        await content.mount(Static("", id="cdcm-reset-status"))
+        table = DataTable(id="data-table")
+        await content.mount(table)
+        _cols = table.add_columns("Message", "Signal", "Value", "Unit")
+        self._col_value_key = _cols[2]
+        self._dashboard_row_keys = set()
+
+        if self._trc_mode:
+            self._refresh_cdcm()
+        else:
+            self._read_can_bg()
+        self._refresh_timer = self.set_interval(0.5, self._refresh_cdcm)
+
+    def _refresh_cdcm(self) -> None:
+        """Update the CDCM table and show the reset banner while a fault is active."""
+        try:
+            table = self.query_one("#data-table", DataTable)
+            banner = self.query_one("#cdcm-reset-banner", Static)
+            reset_btn = self.query_one("#btn-cdcm-reset", Button)
+        except Exception:
+            return
+
+        with self._lock:
+            snapshot = dict(self.latest_values)
+        self._fill_dashboard(table, snapshot)
+
+        reasons = cdcm_fault_reasons(snapshot)
+        if reasons and self._cdcm_reset_stage == "done":
+            # Fresh frames report the fault again after a completed reset.
+            self._cdcm_reset_stage = None
+            self._set_cdcm_status(
+                "[bold red]The fault came back after the reset.[/] The PTC heater still "
+                "reports HV missing. Check the PTC HV fuse, connector and harness, or "
+                "the heater, before resetting again."
+            )
+        if reasons:
+            banner.update(
+                "CDCM Reset Required\nPTC heater \"HV missing\" fault latched\n"
+                + "\n".join(reasons)
+            )
+            banner.add_class("visible")
+            # A trace can't be reset; live, keep the button up while in progress.
+            if self._trc_mode:
+                reset_btn.remove_class("visible")
+            else:
+                reset_btn.add_class("visible")
+        elif self._cdcm_reset_stage not in CDCM_RESET_BUSY:
+            banner.remove_class("visible")
+            reset_btn.remove_class("visible")
+
+    def _set_cdcm_status(self, text: str) -> None:
+        try:
+            self.query_one("#cdcm-reset-status", Static).update(text)
+        except Exception:
+            pass
+
+    def _set_cdcm_button(self, label: str, *, disabled: bool) -> None:
+        try:
+            reset_btn = self.query_one("#btn-cdcm-reset", Button)
+            reset_btn.label = label
+            reset_btn.disabled = disabled
+        except Exception:
+            pass
+
+    def _start_cdcm_reset(self) -> None:
+        """Step 1: send ClearDiagnosticInformation to the CDCM on 0x776."""
+        if self.bus is None or self._trc_mode or self._cdcm_reset_stage in CDCM_RESET_BUSY:
+            return
+        self._cdcm_reset_attempt += 1
+        self._cdcm_reset_stage = "cdcm"
+        self._set_cdcm_button("CLEARING CDCM LATCH...", disabled=True)
+        self._set_cdcm_status(
+            f"TX 0x{CDCM_DIAG_REQ_ID:03X} {CDCM_RESET_DATA.hex(' ').upper()}  "
+            f"[dim]waiting for confirmation on 0x{CDCM_DIAG_RESP_ID:03X}…[/]"
+        )
+        self._transmit_cdcm_frame(CDCM_DIAG_REQ_ID, CDCM_RESET_DATA, CDCM_DIAG_RESP_ID)
+        self._arm_cdcm_timeout(
+            "cdcm",
+            f"No reply from the CDCM on 0x{CDCM_DIAG_RESP_ID:03X}. "
+            "Is it powered (key in Run, or charging)?",
+        )
+
+    @work(thread=True, group="cdcm-reset")
+    def _transmit_cdcm_frame(self, frame_id: int, data: bytes, response_id: int) -> None:
+        """Send off the UI thread — an ELM327 send takes ~1 s."""
+        try:
+            send_can_frame(self.bus, frame_id, data, response_id=response_id)
+        except Exception as exc:
+            self.call_from_thread(
+                self._on_cdcm_reset_failed, f"Could not send 0x{frame_id:03X}: {exc}"
+            )
+
+    def _arm_cdcm_timeout(self, stage: str, message: str) -> None:
+        attempt = self._cdcm_reset_attempt
+
+        def check() -> None:
+            if self._cdcm_reset_attempt == attempt and self._cdcm_reset_stage == stage:
+                self._on_cdcm_reset_failed(message)
+
+        self.set_timer(CDCM_RESET_TIMEOUT_S, check)
+
+    def _check_cdcm_reset_reply(self, frame_id: int, data: bytes) -> None:
+        """Reader thread: pick out the 0x77E and 0x61F replies of a running reset."""
+        stage = self._cdcm_reset_stage
+        if stage == "cdcm" and frame_id == CDCM_DIAG_RESP_ID:
+            ok = parse_cdcm_reset_response(data)
+            if ok is not None:
+                self._cdcm_reset_stage = "cdcm-reply"
+                self.call_from_thread(self._on_cdcm_reset_reply, ok, data)
+        elif stage == "bms" and frame_id == BMS_RESET_ACK_ID and data == BMS_RESET_ACK_DATA:
+            self._cdcm_reset_stage = "bms-reply"
+            self.call_from_thread(self._on_cdcm_bms_ack)
+
+    def _on_cdcm_reset_reply(self, ok: bool, data: bytes) -> None:
+        """Step 2: the CDCM answered; on success send the BMS reset 0x61E."""
+        rx = f"RX 0x{CDCM_DIAG_RESP_ID:03X} {data.hex(' ').upper()}"
+        if not ok:
+            self._on_cdcm_reset_failed(f"{rx} — the CDCM rejected the request.")
+            return
+        self._cdcm_reset_stage = "bms"
+        self._set_cdcm_button("RESETTING BMS...", disabled=True)
+        self._set_cdcm_status(
+            f"{rx}  [green]CDCM latch cleared.[/]\n"
+            f"TX 0x{BMS_RESET_ID:03X} {BMS_RESET_DATA.hex(' ').upper()}  "
+            f"[dim]waiting for BMS ack on 0x{BMS_RESET_ACK_ID:03X}…[/]"
+        )
+        self._transmit_cdcm_frame(BMS_RESET_ID, BMS_RESET_DATA, BMS_RESET_ACK_ID)
+        self._arm_cdcm_timeout(
+            "bms",
+            "The CDCM latch is cleared, but the BMS did not ack the reset on "
+            f"0x{BMS_RESET_ACK_ID:03X}. Press again to retry.",
+        )
+
+    def _on_cdcm_bms_ack(self) -> None:
+        """Step 3: BMS acked — clear the warning and hide the reset controls."""
+        self._cdcm_reset_stage = "done"
+        # Drop the pre-reset frames so only fresh ones can raise the warning again.
+        with self._lock:
+            for frame_id in (CDCM_ERROR_ID, CDCM_PTC_ID, EDL_DATA00_ID):
+                self.latest_values.pop(frame_id, None)
+        try:
+            self.query_one("#cdcm-reset-banner", Static).remove_class("visible")
+            reset_btn = self.query_one("#btn-cdcm-reset", Button)
+            reset_btn.remove_class("visible")
+            reset_btn.label = "RESET CDCM"
+            reset_btn.disabled = False
+        except Exception:
+            pass
+        self._set_cdcm_status(
+            "[bold green]CDCM and BMS reset complete.[/] "
+            f"RX 0x{BMS_RESET_ACK_ID:03X} {BMS_RESET_ACK_DATA.hex(' ').upper()}\n"
+            "[dim]Put the car in Run and watch this view for ~10 s: if PTCHVMissing "
+            "comes back, the heater still sees no HV.[/]"
+        )
+
+    def _on_cdcm_reset_failed(self, message: str) -> None:
+        if self._cdcm_reset_stage in ("done", "failed"):
+            return
+        self._cdcm_reset_stage = "failed"
+        self._set_cdcm_button("RESET FAILED — TRY AGAIN", disabled=False)
+        self._set_cdcm_status(f"[bold red]{message}[/]")
+
     # ── lifecycle ─────────────────────────────────────────────────────────
 
     def action_quit(self) -> None:
+        self._pause()
         self._stop_can()
-        if self._trc_writer is not None:
-            try:
-                self._trc_writer.close()
-            except Exception:
-                pass
-            self._trc_writer = None
+        self._stop_recording()
         self._disconnect_bus()
         self.exit()
 
@@ -2516,7 +3378,19 @@ def run_tui(
     dbc_path: str | None = None,
     trc_path: str | None = None,
     tty_baudrate: int = 2_000_000,
+    interface: str = "auto",
+    port: str | None = None,
+    elm_baudrate: int = ELM327_DEFAULT_BAUD,
+    trace_dir: str | None = None,
 ) -> None:
     """Launch the Think-Diag TUI."""
-    app = ThinkDiagApp(dbc_path=dbc_path, trc_path=trc_path, tty_baudrate=tty_baudrate)
+    app = ThinkDiagApp(
+        dbc_path=dbc_path,
+        trc_path=trc_path,
+        tty_baudrate=tty_baudrate,
+        interface=interface,
+        port=port,
+        elm_baudrate=elm_baudrate,
+        trace_dir=trace_dir,
+    )
     app.run()
