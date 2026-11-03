@@ -6,7 +6,7 @@ import asyncio
 import math
 import re
 import time
-from collections import deque
+from bisect import bisect_right
 from pathlib import Path
 from threading import Lock
 
@@ -21,6 +21,14 @@ from textual.widgets import Button, DataTable, RichLog, Static
 from textual.worker import get_current_worker
 from textual import work
 
+from think_diag.charting import (
+    BrailleCanvas,
+    SignalHistory,
+    bin_series,
+    dim_color,
+    nice_axis,
+    tick_decimals,
+)
 from think_diag.bms_codes import (
     EDL_DATA00_ID,
     decode_contactor_code,
@@ -146,8 +154,14 @@ POWER_RESERVE_MAX_AMPS: float = 73.5
 
 # Performance dashboard gauges. Each entry drives one analog-style gauge.
 # kind="reserve" computes a 0–100% reserve from sys_current via
-# POWER_RESERVE_MAX_AMPS; kind="invert" maps a 0–100 input to a
-# 100→0 sweep (DOD shown as State of Charge style).
+# POWER_RESERVE_MAX_AMPS.  vmin > vmax gives a reversed scale (DOD).
+#
+# fmt:   format spec for the digital readout.
+# zones: (lo, hi, level) bands in gauge units, lo/hi None = open-ended;
+#        level is "warn" or "crit".  The arc is tinted with these bands and
+#        the needle/readout turn amber/red while the value is inside one.
+#        NOTE: thresholds are conservative placeholders, not values from the
+#        Think service docs — tune them for your pack chemistry.
 PERFORMANCE_GAUGE_CONFIG: list[dict] = [
     {
         "label": "PACK VOLTAGE",
@@ -156,6 +170,8 @@ PERFORMANCE_GAUGE_CONFIG: list[dict] = [
         "vmin": 240.0,
         "vmax": 405.0,
         "unit": "V",
+        "fmt": ".1f",
+        "zones": [(None, 260.0, "crit"), (260.0, 285.0, "warn"), (395.0, None, "warn")],
     },
     {
         "label": "POWER RESERVE",
@@ -166,6 +182,8 @@ PERFORMANCE_GAUGE_CONFIG: list[dict] = [
         "unit": "%",
         "kind": "reserve",
         "raw_unit": "A",
+        "fmt": ".0f",
+        "zones": [(None, 10.0, "crit"), (10.0, 25.0, "warn")],
     },
     {
         "label": "AMBIENT TEMP",
@@ -174,6 +192,8 @@ PERFORMANCE_GAUGE_CONFIG: list[dict] = [
         "vmin": -10.0,
         "vmax": 50.0,
         "unit": "°C",
+        "fmt": ".1f",
+        "zones": [(None, 0.0, "warn"), (40.0, None, "warn")],
     },
     {
         "label": "PACK TEMP",
@@ -182,6 +202,8 @@ PERFORMANCE_GAUGE_CONFIG: list[dict] = [
         "vmin": -10.0,
         "vmax": 50.0,
         "unit": "°C",
+        "fmt": ".1f",
+        "zones": [(None, 0.0, "warn"), (40.0, 45.0, "warn"), (45.0, None, "crit")],
     },
     {
         "label": "DEPTH OF DISCHARGE",
@@ -190,6 +212,8 @@ PERFORMANCE_GAUGE_CONFIG: list[dict] = [
         "vmin": 100.0,
         "vmax": 0.0,
         "unit": "%",
+        "fmt": ".0f",
+        "zones": [(80.0, 90.0, "warn"), (90.0, None, "crit")],
     },
     {
         "label": "VEHICLE SPEED",
@@ -198,8 +222,27 @@ PERFORMANCE_GAUGE_CONFIG: list[dict] = [
         "vmin": 0.0,
         "vmax": 140.0,
         "unit": "kph",
+        "fmt": ".0f",
     },
 ]
+
+# A gauge greys out when its frame hasn't been seen for this long.
+# Gauge frames normally arrive at 5 Hz (0x301) and 2 Hz (0x263).
+GAUGE_STALE_AFTER_S: float = 2.5
+
+
+def gauge_zone_level(value: float | None, zones: list | None) -> str | None:
+    """'crit', 'warn' or None for ``value`` against a gauge's zone list."""
+    if value is None or not zones:
+        return None
+    level = None
+    for lo, hi, lvl in zones:
+        if (lo is None or value >= lo) and (hi is None or value < hi):
+            if lvl == "crit":
+                return "crit"
+            level = lvl
+    return level
+
 
 CAR_STATUS_IDS: set[int] = {
     1088,  # VCU_Status        (0x440) — SW version, TPMS button, PTC ready
@@ -904,7 +947,14 @@ class ThinkDiagApp(App):
         # Charge / Discharge graph state.
         self._graph_mode: bool = False
         self._graph_window_s: float = 60.0
-        self._graph_history: dict[str, deque[tuple[float, float]]] = {}
+        self._graph_history: dict[str, SignalHistory] = {}
+        # Trace-mode chart bins keyed by (signal, window, width, samples).
+        self._bin_cache: dict[tuple, list] = {}
+        # Frame freshness for stale gauges: live receive times, and per-ID
+        # trace timestamps built lazily from the loaded timeline.
+        self._frame_seen: dict[int, float] = {}
+        self._fid_times: dict[int, list[float]] = {}
+        self._fid_times_for: TraceTimeline | None = None
         self._graph_signals: set[str] = set()
         # Stable order: button "cg-sig-{idx}" maps to _graphable[idx].
         self._graphable: list[tuple[int, str, str]] = []
@@ -1400,6 +1450,7 @@ class ThinkDiagApp(App):
         self._bus_info = None
         self._adapter_filter = None
         self.latest_values.clear()
+        self._frame_seen.clear()
 
     @work(thread=True, exclusive=True, group="can")
     def _stop_can(self) -> None:
@@ -1772,6 +1823,7 @@ class ThinkDiagApp(App):
             name, decoded = result
             with self._lock:
                 self.latest_values[frame.arbitration_id] = (name, decoded)
+                self._frame_seen[frame.arbitration_id] = time.monotonic()
 
             text = self._format_decoded_msg(
                 frame.arbitration_id, frame.data, name, decoded,
@@ -1931,6 +1983,7 @@ class ThinkDiagApp(App):
             name, decoded = result
             with self._lock:
                 self.latest_values[frame.arbitration_id] = (name, decoded)
+                self._frame_seen[frame.arbitration_id] = time.monotonic()
 
     def _refresh_table(self) -> None:
         """Periodic callback — update the data table from latest values."""
@@ -2080,7 +2133,7 @@ class ThinkDiagApp(App):
         snapshot: dict[int, tuple[str, dict[str, object]]],
         frame_ids: set[int],
     ) -> None:
-        """Append one sample per graphable signal to its history deque."""
+        """Append one sample per graphable signal to its history."""
         ts = time.monotonic()
         for fid in frame_ids:
             entry = snapshot.get(fid)
@@ -2093,10 +2146,10 @@ class ThinkDiagApp(App):
                 key = f"{fid}:{sig}"
                 hist = self._graph_history.get(key)
                 if hist is None:
-                    hist = deque(maxlen=20000)
+                    hist = SignalHistory(maxlen=20000)
                     self._graph_history[key] = hist
                 # Throttle slightly so duplicate ticks don't spam history.
-                if not hist or hist[-1][0] < ts - 0.25:
+                if not hist or hist.times[-1] < ts - 0.25:
                     hist.append((ts, float(val)))
 
     def _populate_history_from_trc(self, frame_ids: set[int]) -> None:
@@ -2131,9 +2184,13 @@ class ThinkDiagApp(App):
                 key = f"{msg.can_id}:{sig}"
                 hist = self._graph_history.get(key)
                 if hist is None:
-                    hist = deque()
+                    hist = SignalHistory()
                     self._graph_history[key] = hist
                 hist.append((ts, float(val)))
+        for key, hist in self._graph_history.items():
+            if int(key.split(":", 1)[0]) in frame_ids:
+                hist.ensure_sorted()
+        self._bin_cache.clear()
 
     def _trace_chart_range(self, window: float) -> tuple[float, float]:
         """Chart span in trace time: from the trace start when the whole
@@ -2155,8 +2212,14 @@ class ThinkDiagApp(App):
             return f"{int(s / 60)}m"
         return f"{int(s / 3600)}h"
 
-    _CHART_WIDTH = 60
-    _CHART_HEIGHT = 14
+    _CHART_WIDTH = 60          # plot size used when the widget size is unknown
+    _CHART_HEIGHT = 13         # (H - 1) divisible by 4 so ticks sit on rows
+    _CHART_MIN_WIDTH = 30
+    _CHART_MAX_WIDTH = 400
+    _CHART_MIN_HEIGHT = 9
+    _CHART_LABEL_W = 8         # one Y-axis label column
+    _CHART_LEGEND_W = 34       # legend column to the right of the plot
+    _CHART_CHROME_ROWS = 6     # title bar, blank, units, frame top/bottom, x axis
     _CHART_FRAME = "#cc8855"
     _CHART_GRID = "#1f2530"
     _CHART_AXIS = "#aabbcc"
@@ -2170,6 +2233,56 @@ class ThinkDiagApp(App):
         "#aabbcc",  # blue-gray
     )
 
+    def _chart_plot_size(
+        self, n_signals: int, width: int | None, height: int | None
+    ) -> tuple[int, int]:
+        """Plot area (W, H) in cells that fits a widget of width x height.
+
+        Width subtracts the Y-axis label columns, the frame and the legend.
+        H is snapped so the five ticks fall exactly on rows 0, ¼ … H-1.
+        """
+        n_left = max(1, n_signals - 1)
+        right = self._CHART_LABEL_W if n_signals >= 2 else 0
+        if width:
+            W = (
+                width - self._CHART_LABEL_W * n_left - 2 - right
+                - 3 - self._CHART_LEGEND_W
+            )
+            W = max(self._CHART_MIN_WIDTH, min(self._CHART_MAX_WIDTH, W))
+        else:
+            W = self._CHART_WIDTH
+        if height:
+            H = max(self._CHART_MIN_HEIGHT, height - self._CHART_CHROME_ROWS)
+            H -= (H - 1) % 4
+        else:
+            H = self._CHART_HEIGHT
+        return W, H
+
+    def _history_for(self, key: str) -> SignalHistory | None:
+        hist = self._graph_history.get(key)
+        if hist is None or isinstance(hist, SignalHistory):
+            return hist
+        # Accept any iterable of (t, v) pairs (e.g. tests seeding a deque).
+        hist = SignalHistory.from_pairs(hist)
+        self._graph_history[key] = hist
+        return hist
+
+    def _chart_bins(
+        self, key: str, hist: SignalHistory, t_start: float, t_end: float, n: int
+    ) -> list:
+        """Per-column (mean, min, max) bins; cached in trace mode, where the
+        history is static and only the window moves."""
+        if not self._trc_mode:
+            return bin_series(hist.times, hist.values, t_start, t_end, n)
+        ck = (key, t_start, t_end, n, len(hist))
+        bins = self._bin_cache.get(ck)
+        if bins is None:
+            if len(self._bin_cache) > 256:
+                self._bin_cache.clear()
+            bins = bin_series(hist.times, hist.values, t_start, t_end, n)
+            self._bin_cache[ck] = bins
+        return bins
+
     def _render_chart(
         self,
         graphable: list[tuple[int, str, str]],
@@ -2177,12 +2290,15 @@ class ThinkDiagApp(App):
         window_s: float,
         *,
         title: str = "POWER STATUS",
+        width: int | None = None,
+        height: int | None = None,
     ) -> str:
         """Render an LCARS-style multi-signal time-series chart.
 
-        Each selected signal is normalized to its own min/max and plotted as a
-        connected line in its own color on a shared grid. The legend on the
-        right shows the current value and absolute range per signal.
+        Each selected signal gets its own round-number Y axis and is drawn as
+        a line of per-column means over a shaded min..max band, so short
+        spikes stay visible at long windows. The plot fills ``width`` x
+        ``height`` cells when given (the widget's content size).
         """
         if not selected_signals:
             return (
@@ -2200,12 +2316,11 @@ class ThinkDiagApp(App):
         else:
             t_end = time.monotonic()
             t_start = t_end - window
-        W = self._CHART_WIDTH
-        H = self._CHART_HEIGHT
         FRAME = self._CHART_FRAME
         GRID = self._CHART_GRID
         AXIS = self._CHART_AXIS
         PALETTE = self._CHART_PALETTE
+        LABEL_W = self._CHART_LABEL_W
 
         # Preserve graphable order for stable signal->color mapping.
         selected: list[tuple[int, str, str]] = [
@@ -2219,7 +2334,10 @@ class ThinkDiagApp(App):
             fid = int(fid_str)
             selected.append((fid, sig, self._signal_unit(fid, sig)))
 
-        # Per-signal stats and points.
+        W, H = self._chart_plot_size(len(selected), width, height)
+        bin_size = window / W
+
+        # Per-signal bins, stats and axis.
         sig_data: list[dict] = []
         for i, (fid, sig, unit) in enumerate(selected):
             color = PALETTE[i % len(PALETTE)]
@@ -2227,34 +2345,36 @@ class ThinkDiagApp(App):
                 msg_name = self.db.get_message_by_frame_id(fid).name
             except (KeyError, AttributeError):
                 msg_name = f"0x{fid:X}"
-            history = self._graph_history.get(f"{fid}:{sig}") or []
-            recent = [(t, v) for t, v in history if t_start <= t <= t_end]
-            if recent:
-                vals = [v for _, v in recent]
-                vmin, vmax = min(vals), max(vals)
-                cur = recent[-1][1]
-                if cursor is not None:
-                    before = [v for t, v in recent if t <= cursor]
-                    cur = before[-1] if before else None
-            else:
-                vmin = vmax = cur = None
-            sig_data.append({
+            key = f"{fid}:{sig}"
+            hist = self._history_for(key)
+            bins = self._chart_bins(key, hist, t_start, t_end, W) if hist else []
+            present = [b for b in bins if b is not None]
+            d = {
                 "color": color, "msg_name": msg_name, "sig": sig, "unit": unit,
-                "vmin": vmin, "vmax": vmax, "cur": cur, "recent": recent,
-            })
+                "bins": bins, "vmin": None, "vmax": None, "cur": None,
+            }
+            if present:
+                d["vmin"] = min(b[1] for b in present)
+                d["vmax"] = max(b[2] for b in present)
+                ref = t_end if cursor is None else min(cursor, t_end)
+                d["cur"] = hist.value_at(ref, not_before=t_start)
+                lo, hi, step = nice_axis(d["vmin"], d["vmax"])
+                d["lo"], d["hi"], d["step"] = lo, hi, step
+            sig_data.append(d)
+
+        def to_row(d: dict, v: float) -> int:
+            row = int(round((d["hi"] - v) / (d["hi"] - d["lo"]) * (H - 1)))
+            return max(0, min(H - 1, row))
 
         # Plot grid: each cell is (char, fg_color or None).
         grid: list[list[tuple[str, str | None]]] = [
             [(" ", None) for _ in range(W)] for _ in range(H)
         ]
-        # Background grid: dashed horizontal lines at the same rows the
-        # Y-axis ticks land on, dashed vertical lines at quartile columns,
-        # ┼ at intersections. Drawn before the data so plotted points and
-        # connectors overwrite the grid where they overlap.
+        # Background grid at the tick rows and quartile columns, drawn first
+        # so data overwrites it.
         NUM_TICKS = 5
-        grid_rows = {
-            round(i * (H - 1) / (NUM_TICKS - 1)) for i in range(NUM_TICKS)
-        }
+        tick_rows = [i * (H - 1) // (NUM_TICKS - 1) for i in range(NUM_TICKS)]
+        grid_rows = set(tick_rows)
         grid_cols = {
             round(i * (W - 1) / (NUM_TICKS - 1)) for i in range(NUM_TICKS)
         }
@@ -2269,32 +2389,35 @@ class ThinkDiagApp(App):
                 elif on_v:
                     grid[r][c] = ("┊", GRID)
 
-        bin_size = window / W
         cursor_col = None
         if cursor is not None and t_start <= cursor <= t_end:
             cursor_col = min(W - 1, int((cursor - t_start) / bin_size))
             for r in range(H):
                 grid[r][cursor_col] = ("┃", self._CHART_CURSOR)
 
-        # Plot connected lines per signal.
+        # Min..max envelope per column, under every signal's line.
         for d in sig_data:
-            if not d["recent"] or d["vmin"] is None:
+            if d["vmin"] is None:
                 continue
-            rng = (d["vmax"] - d["vmin"]) or 1.0
-            col_rows: list[int | None] = [None] * W
-            for col in range(W):
-                t0 = t_start + col * bin_size
-                t1 = t0 + bin_size
-                col_vals = [v for (t, v) in d["recent"] if t0 <= t < t1]
-                if col_vals:
-                    avg = sum(col_vals) / len(col_vals)
-                    norm = (avg - d["vmin"]) / rng
-                    row = int(round((1 - norm) * (H - 1)))
-                    col_rows[col] = max(0, min(H - 1, row))
+            shade = dim_color(d["color"], 0.4)
+            for col, b in enumerate(d["bins"]):
+                if b is None:
+                    continue
+                r_hi, r_lo = to_row(d, b[2]), to_row(d, b[1])
+                if r_lo > r_hi:
+                    for rr in range(r_hi, r_lo + 1):
+                        grid[rr][col] = ("░", shade)
 
+        # Mean line per signal.
+        for d in sig_data:
+            if d["vmin"] is None:
+                continue
+            col_rows: list[int | None] = [
+                None if b is None else to_row(d, b[0]) for b in d["bins"]
+            ]
             # Forward-fill empty columns so the line stays continuous, but
             # not past the last sample (a trace that ends mid-window).
-            last_col = min(W - 1, int((d["recent"][-1][0] - t_start) / bin_size))
+            last_col = max(i for i, r in enumerate(col_rows) if r is not None)
             last = None
             for col in range(last_col + 1):
                 if col_rows[col] is None and last is not None:
@@ -2302,7 +2425,7 @@ class ThinkDiagApp(App):
                 elif col_rows[col] is not None:
                     last = col_rows[col]
 
-            # Draw the line: dot at each column, vertical connector on jumps.
+            # Dot at each column, vertical connector on jumps.
             prev = None
             for col in range(W):
                 r = col_rows[col]
@@ -2315,59 +2438,38 @@ class ThinkDiagApp(App):
                 grid[r][col] = ("●", d["color"])
                 prev = r
 
-        # Render plot rows.
         plot_lines: list[str] = []
         for r in range(H):
             buf = []
             for c in range(W):
                 ch, color = grid[r][c]
-                if color:
-                    buf.append(f"[{color}]{ch}[/]")
-                else:
-                    buf.append(ch)
+                buf.append(f"[{color}]{ch}[/]" if color else ch)
             plot_lines.append("".join(buf))
 
-        # Y-axis layout: signal[0] (primary) → innermost left axis,
-        # signal[1] → right axis, signal[2..] → stacked outward on the left.
-        # Each axis shows its own ticks color-matched to the owning signal,
-        # since signals are individually normalized.
-        LABEL_W = 8
-        signals_with_data = [d for d in sig_data if d["vmin"] is not None]
-        right_axis = (
-            signals_with_data[1] if len(signals_with_data) >= 2 else None
-        )
-        # left_axes is innermost-first: index 0 is adjacent to the frame.
-        left_axes: list[dict] = []
-        if signals_with_data:
-            left_axes.append(signals_with_data[0])
-        left_axes.extend(signals_with_data[2:])
-
-        primary = signals_with_data[0] if signals_with_data else None
-
-        num_ticks = 5
-        tick_rows = [
-            round(i * (H - 1) / (num_ticks - 1)) for i in range(num_ticks)
-        ]
+        # Y-axis layout: signal[0] → innermost left axis, signal[1] → right
+        # axis, signal[2..] → stacked outward on the left. Each axis has its
+        # own round-number ticks, colour-matched to its signal.
+        right_axis = sig_data[1] if len(sig_data) >= 2 else None
+        left_axes: list[dict] = sig_data[:1] + sig_data[2:]
 
         def _axis_labels(d: dict) -> dict[int, str]:
-            rng = (d["vmax"] - d["vmin"]) or 1.0
+            if d["vmin"] is None:
+                return {}
+            decimals = tick_decimals(d["step"])
             labels: dict[int, str] = {}
-            for r in tick_rows:
-                val = d["vmax"] - (r / (H - 1)) * rng
-                labels[r] = f"{val:>{LABEL_W}.2f}"
+            for i, r in enumerate(tick_rows):
+                val = d["hi"] - i * d["step"]
+                labels[r] = f"{val:>{LABEL_W}.{decimals}f}"[-LABEL_W:]
             return labels
 
         left_axis_labels = [_axis_labels(d) for d in left_axes]
         right_axis_labels = _axis_labels(right_axis) if right_axis else {}
 
         n_left = len(left_axes)
-        # Reserve at least one column on the left for visual stability.
         LEFT_W = LABEL_W * max(n_left, 1)
         RIGHT_W = LABEL_W if right_axis else 0
 
-        # Legend lines (right-most column).
-        # Two lines per signal so message + signal names fit without truncation.
-        # Mark which side owns each signal's Y axis.
+        # Legend: name, message, current value and the actual window range.
         legend: list[str] = []
         for d in sig_data:
             if d is right_axis:
@@ -2396,15 +2498,14 @@ class ThinkDiagApp(App):
             legend.append("")
         legend.append(f"[bold {FRAME}]WINDOW[/]")
         legend.append(f"   [bold]{self._format_window(window)}[/]")
+        legend.append(f"   [dim]░ min..max[/]")
 
         # Compose.
         out: list[str] = []
         left_pad = " " * LEFT_W
         bar_w = LEFT_W + W + 2 + RIGHT_W
         bar_title = f" {title}"
-        out.append(
-            f"[bold #1a1c24 on {FRAME}]{bar_title:<{bar_w}}[/]"
-        )
+        out.append(f"[bold #1a1c24 on {FRAME}]{bar_title:<{bar_w}}[/]")
         out.append("")
 
         # Unit row above the frame: each axis shows its unit, color-matched.
@@ -2415,14 +2516,10 @@ class ThinkDiagApp(App):
             unit_parts.append(f"[bold {d['color']}]{u:>{LABEL_W}}[/]")
         if n_left == 0:
             unit_parts.append(" " * LABEL_W)
-        unit_parts.append(" ")          # over inner frame edge
-        unit_parts.append(" " * W)      # over plot
-        unit_parts.append(" ")          # over outer frame edge
+        unit_parts.append(" " * (W + 2))
         if right_axis:
             u = right_axis["unit"] or ""
-            unit_parts.append(
-                f"[bold {right_axis['color']}]{u:>{LABEL_W}}[/]"
-            )
+            unit_parts.append(f"[bold {right_axis['color']}]{u:>{LABEL_W}}[/]")
         out.append("".join(unit_parts))
 
         # Frame top, with a ▼ over the cursor column in trace mode.
@@ -2438,44 +2535,35 @@ class ThinkDiagApp(App):
         n_rows = max(H, len(legend))
         for i in range(n_rows):
             legend_part = legend[i] if i < len(legend) else ""
-            if i < H:
-                # Left axes: outermost to innermost.
-                row_parts: list[str] = []
-                for axis_idx in range(n_left - 1, -1, -1):
-                    d = left_axes[axis_idx]
-                    labels = left_axis_labels[axis_idx]
-                    if i in labels:
-                        row_parts.append(
-                            f"[bold {d['color']}]{labels[i]}[/]"
-                        )
-                    else:
-                        row_parts.append(" " * LABEL_W)
-                if n_left == 0:
-                    row_parts.append(" " * LABEL_W)
-                # Inner frame edge: ┤ when innermost left axis has a tick here.
-                inner_has_tick = n_left > 0 and i in left_axis_labels[0]
-                inner_char = "┤" if inner_has_tick else "│"
-                row_parts.append(f"[{FRAME}]{inner_char}[/]")
-                row_parts.append(plot_lines[i])
-                # Outer frame edge: ├ when right axis has a tick here.
-                outer_has_tick = right_axis is not None and i in right_axis_labels
-                outer_char = "├" if outer_has_tick else "│"
-                row_parts.append(f"[{FRAME}]{outer_char}[/]")
-                if right_axis:
-                    if i in right_axis_labels:
-                        row_parts.append(
-                            f"[bold {right_axis['color']}]"
-                            f"{right_axis_labels[i]}[/]"
-                        )
-                    else:
-                        row_parts.append(" " * LABEL_W)
-                row_parts.append(f"   {legend_part}")
-                out.append("".join(row_parts))
-            else:
+            if i >= H:
                 pad_w = LEFT_W + 1 + W + 1 + RIGHT_W
                 out.append(f"{' ' * pad_w}   {legend_part}")
+                continue
+            row_parts: list[str] = []
+            for axis_idx in range(n_left - 1, -1, -1):
+                d = left_axes[axis_idx]
+                labels = left_axis_labels[axis_idx]
+                if i in labels:
+                    row_parts.append(f"[bold {d['color']}]{labels[i]}[/]")
+                else:
+                    row_parts.append(" " * LABEL_W)
+            if n_left == 0:
+                row_parts.append(" " * LABEL_W)
+            inner_has_tick = n_left > 0 and i in left_axis_labels[0]
+            row_parts.append(f"[{FRAME}]{'┤' if inner_has_tick else '│'}[/]")
+            row_parts.append(plot_lines[i])
+            outer_has_tick = right_axis is not None and i in right_axis_labels
+            row_parts.append(f"[{FRAME}]{'├' if outer_has_tick else '│'}[/]")
+            if right_axis:
+                if i in right_axis_labels:
+                    row_parts.append(
+                        f"[bold {right_axis['color']}]{right_axis_labels[i]}[/]"
+                    )
+                else:
+                    row_parts.append(" " * LABEL_W)
+            row_parts.append(f"   {legend_part}")
+            out.append("".join(row_parts))
 
-        # Frame bottom.
         out.append(f"{left_pad}[{FRAME}]╰{'─' * W}╯[/]")
 
         # X-axis time labels: -window, -half, now (positioned within W+2).
@@ -2520,12 +2608,13 @@ class ThinkDiagApp(App):
     _GAUGE_RY = 6.0       # vertical radius (smaller because rows are taller)
     _GAUGE_FRAME = "#cc8855"
     _GAUGE_DIM = "#3b4354"
+    # Normal-state accents. Amber and red are reserved for warn/crit zones.
     _GAUGE_PALETTE = (
-        "#ffcc44",  # amber
         "#5bb4e5",  # cyan
-        "#ee6644",  # red-orange
         "#88cc66",  # green
+        "#66cccc",  # teal
         "#cc88cc",  # magenta
+        "#99aaff",  # periwinkle
         "#aabbcc",  # blue-gray
     )
 
@@ -2553,6 +2642,9 @@ class ThinkDiagApp(App):
         """
         return f"{int(round(val))}"
 
+    _GAUGE_WARN = "#ffb000"
+    _GAUGE_CRIT = "#ff4040"
+
     def _render_gauge(
         self,
         label: str,
@@ -2562,124 +2654,155 @@ class ThinkDiagApp(App):
         unit: str,
         *,
         secondary: str = "",
-        color: str = "#ffcc44",
+        color: str = "#5bb4e5",
+        fmt: str = ".1f",
+        zones: list | None = None,
+        stale_s: float | None = None,
     ) -> list[str]:
-        """Render one half-circle analog gauge.
+        """Render one half-circle analog gauge drawn in braille dots.
 
         Returns a list of Rich-markup lines. Every line has visible width
         `_GAUGE_W` so cards can be tiled side-by-side. The needle position
-        is interpolated between vmin (left, 180°) and vmax (right, 0°);
-        passing vmin > vmax produces a reversed scale automatically.
+        is interpolated between vmin (left) and vmax (right); vmin > vmax
+        gives a reversed scale. ``zones`` tint the scale arc and recolour
+        the needle/readout amber or red; ``stale_s`` (seconds since the
+        frame was last seen) greys the gauge out.
         """
         W = self._GAUGE_W
         H = self._GAUGE_H
         cx = self._GAUGE_CX
         cy = H - 1
-        Rx = self._GAUGE_RX
-        Ry = self._GAUGE_RY
         FRAME = self._GAUGE_FRAME
         DIM = self._GAUGE_DIM
+        zone_color = {"warn": self._GAUGE_WARN, "crit": self._GAUGE_CRIT}
+        zone_arc = {k: dim_color(c, 0.6) for k, c in zone_color.items()}
 
-        grid: list[list[tuple[str, str | None]]] = [
-            [(" ", None) for _ in range(W)] for _ in range(H)
-        ]
+        # Pixel geometry: braille cells are 2 px wide and 4 px tall, which is
+        # roughly square on a typical terminal font.
+        canvas = BrailleCanvas(W, H)
+        pcx = cx * 2 + 1.0
+        pcy = cy * 4 + 2.0
+        Rx = self._GAUGE_RX * 2
+        Ry = self._GAUGE_RY * 4
 
-        def put(row: int, col: int, ch: str, c: str | None) -> None:
-            if 0 <= row < H and 0 <= col < W:
-                grid[row][col] = (ch, c)
+        def pt(frac: float, r: float) -> tuple[float, float]:
+            t = math.pi * frac
+            return pcx - Rx * r * math.cos(t), pcy - Ry * r * math.sin(t)
+
+        def frac_to_value(frac: float) -> float:
+            return vmin + frac * (vmax - vmin)
+
+        frac = None
+        if value is not None and vmax != vmin:
+            frac = (value - vmin) / (vmax - vmin)
+        stale = stale_s is not None and stale_s >= GAUGE_STALE_AFTER_S
+        level = gauge_zone_level(value, zones)
+        out_of_range = frac is not None and not (0.0 <= frac <= 1.0)
+        if out_of_range and level is None:
+            level = "warn"
+        accent = DIM if stale else zone_color.get(level, color)
+
+        # 1. Scale arc, tinted by zone.
+        SAMPLES = 240
+        for i in range(SAMPLES):
+            f = i / (SAMPLES - 1)
+            lvl = gauge_zone_level(frac_to_value(f), zones)
+            x, y = pt(f, 1.0)
+            canvas.set(x, y, zone_arc.get(lvl, DIM), prio=1)
+
+        # 2. Major ticks (radial strokes) and minor dots.
+        NUM_MAJOR = 5
+        for i in range(NUM_MAJOR):
+            f = i / (NUM_MAJOR - 1)
+            canvas.line(*pt(f, 0.88), *pt(f, 1.0), FRAME, prio=3)
+        for i in range(NUM_MAJOR - 1):
+            f = (i + 0.5) / (NUM_MAJOR - 1)
+            canvas.set(*pt(f, 0.94), DIM, prio=0)
+
+        # 3. Progress band from the scale start to the value, and needle.
+        if frac is not None:
+            fc = max(0.0, min(1.0, frac))
+            steps = max(1, int(SAMPLES * fc))
+            for i in range(steps + 1):
+                f = fc * i / steps
+                for r in (0.76, 0.80):
+                    canvas.set(*pt(f, r), dim_color(accent, 0.7), prio=2)
+            canvas.line(*pt(fc, 0.12), *pt(fc, 0.84), accent, prio=4)
+
+        # 4. Compose the cell grid: braille underneath, text overlays on top.
+        text: dict[tuple[int, int], tuple[str, str | None]] = {}
 
         def put_string(row: int, col: int, txt: str, c: str | None) -> None:
             for i, ch in enumerate(txt):
-                put(row, col + i, ch, c)
+                if 0 <= row < H and 0 <= col + i < W:
+                    text[(row, col + i)] = (ch, c)
 
-        # 1. Background arc — dim dotted curve at r_frac=1.0.
-        SAMPLES = 360
-        arc_cells: set[tuple[int, int]] = set()
-        for s in range(SAMPLES):
-            t = math.pi * s / (SAMPLES - 1)
-            col_f = cx - Rx * math.cos(t)
-            row_f = cy - Ry * math.sin(t)
-            arc_cells.add((int(round(row_f)), int(round(col_f))))
-        for ri, ci in arc_cells:
-            put(ri, ci, "·", DIM)
-
-        # 2. Tick marks: 5 majors, 4 minors between them.
-        NUM_MAJOR = 5
-        major_angles: list[float] = []
         for i in range(NUM_MAJOR):
             f = i / (NUM_MAJOR - 1)
+            txt = self._format_tick(frac_to_value(f))
             t = math.pi * f
-            major_angles.append(t)
-            for r_step in range(4):
-                r_frac = 0.86 + r_step * 0.045
-                col_f = cx - Rx * r_frac * math.cos(t)
-                row_f = cy - Ry * r_frac * math.sin(t)
-                put(int(round(row_f)), int(round(col_f)), "·", FRAME)
-        for i in range(NUM_MAJOR - 1):
-            f = (i + 0.5) / (NUM_MAJOR - 1)
-            t = math.pi * f
-            for r_step in range(2):
-                r_frac = 0.92 + r_step * 0.04
-                col_f = cx - Rx * r_frac * math.cos(t)
-                row_f = cy - Ry * r_frac * math.sin(t)
-                put(int(round(row_f)), int(round(col_f)), "·", DIM)
+            col_c = cx - self._GAUGE_RX * 1.2 * math.cos(t)
+            row_c = cy - self._GAUGE_RY * 1.2 * math.sin(t)
+            put_string(int(round(row_c)), int(round(col_c - (len(txt) - 1) / 2)), txt, FRAME)
 
-        # 3. Numeric labels just outside the arc, color-matched to frame.
-        for i, t in enumerate(major_angles):
-            f = i / (NUM_MAJOR - 1)
-            val = vmin + f * (vmax - vmin)
-            txt = self._format_tick(val)
-            r_frac = 1.18
-            col_c = cx - Rx * r_frac * math.cos(t)
-            row_c = cy - Ry * r_frac * math.sin(t)
-            start_col = int(round(col_c - (len(txt) - 1) / 2))
-            row = int(round(row_c))
-            put_string(row, start_col, txt, FRAME)
+        text[(cy, cx)] = ("●", accent) if frac is not None else ("○", DIM)
 
-        # 4. Needle from pivot outward, plus pivot dot.
-        # Cover r_frac from 0 → 0.82 so the line stays connected to the pivot
-        # even at near-horizontal angles where one row spans many columns.
-        # The pivot is drawn last so it overwrites the inner end of the line.
-        if value is not None and vmax != vmin:
-            frac = (value - vmin) / (vmax - vmin)
-            f_clamped = max(0.0, min(1.0, frac))
-            t = math.pi * f_clamped
-            for s in range(80):
-                r_frac = (s / 79) * 0.82
-                col_f = cx - Rx * r_frac * math.cos(t)
-                row_f = cy - Ry * r_frac * math.sin(t)
-                put(int(round(row_f)), int(round(col_f)), "▪", color)
-            put(cy, cx, "●", color)
-        else:
-            put(cy, cx, "○", DIM)
-
-        # 5. Compose body, then title and digital readout above/below.
         body: list[str] = []
         for row in range(H):
             parts: list[str] = []
             for col in range(W):
-                ch, c = grid[row][col]
-                if c:
-                    parts.append(f"[{c}]{ch}[/]")
-                else:
-                    parts.append(ch)
+                cell = text.get((row, col)) or canvas.cell(col, row)
+                if cell is None:
+                    parts.append(" ")
+                    continue
+                ch, c = cell
+                parts.append(f"[{c}]{ch}[/]" if c else ch)
             body.append("".join(parts))
 
-        title = self._center_visible(f"[bold {FRAME}]{label}[/]", W)
+        # 5. Title, digital readout and secondary line.
+        title_color = DIM if stale else FRAME
+        title = self._center_visible(f"[bold {title_color}]{label}[/]", W)
         if value is not None:
-            val_line = self._center_visible(
-                f"[bold {color}]{value:>7.2f}[/] [dim {color}]{unit}[/]", W
-            )
+            readout = f"[bold {accent}]{value:{fmt}}[/] [dim {accent}]{unit}[/]"
+            if out_of_range:
+                arrow = "◀" if frac < 0 else "▶"
+                readout = (
+                    f"[bold {accent}]{arrow}[/] {readout}" if frac < 0
+                    else f"{readout} [bold {accent}]{arrow}[/]"
+                )
+            val_line = self._center_visible(readout, W)
         else:
-            val_line = self._center_visible(
-                f"[dim]--[/] [dim]{unit}[/]", W
-            )
+            val_line = self._center_visible(f"[dim]--[/] [dim]{unit}[/]", W)
+        if stale:
+            secondary = f"NO DATA {int(stale_s)}s"
         if secondary:
             sec_line = self._center_visible(f"[dim]{secondary}[/]", W)
         else:
             sec_line = " " * W
 
         return [title, *body, val_line, sec_line]
+
+    def _frame_age(self, frame_id: int) -> float | None:
+        """Seconds since ``frame_id`` was last seen, or None if never.
+
+        Live: wall-clock since the reader stored it.  Trace: trace time
+        between the frame's last occurrence and the timeline cursor.
+        """
+        if self._trc_mode and self._timeline is not None:
+            tl = self._timeline
+            if self._fid_times_for is not tl:
+                by_fid: dict[int, list[float]] = {}
+                for m, t in zip(tl.messages, tl.times):
+                    by_fid.setdefault(m.can_id, []).append(t)
+                self._fid_times = by_fid
+                self._fid_times_for = tl
+            times = self._fid_times.get(frame_id)
+            if not times:
+                return None
+            i = bisect_right(times, self._cursor_s) - 1
+            return None if i < 0 else self._cursor_s - times[i]
+        seen = self._frame_seen.get(frame_id)
+        return None if seen is None else time.monotonic() - seen
 
     def _render_performance_gauges(
         self,
@@ -2714,11 +2837,14 @@ class ThinkDiagApp(App):
             else:
                 gauge_val = raw_val
 
+            stale_s = self._frame_age(cfg["frame_id"]) if raw_val is not None else None
             cards.append(
                 self._render_gauge(
                     cfg["label"], gauge_val,
                     cfg["vmin"], cfg["vmax"], cfg["unit"],
                     secondary=secondary, color=color,
+                    fmt=cfg.get("fmt", ".1f"), zones=cfg.get("zones"),
+                    stale_s=stale_s,
                 )
             )
 
@@ -2840,12 +2966,15 @@ class ThinkDiagApp(App):
         elif self._perf_view_mode == "graph":
             try:
                 chart = self.query_one("#perf-chart", Static)
+                size = chart.content_size
                 chart.update(
                     self._render_chart(
                         self._perf_graphable,
                         self._perf_graph_signals,
                         self._perf_graph_window_s,
                         title="PERFORMANCE",
+                        width=size.width or None,
+                        height=size.height or None,
                     )
                 )
             except Exception:
@@ -2988,11 +3117,14 @@ class ThinkDiagApp(App):
         if self._graph_mode:
             try:
                 chart = self.query_one("#cg-chart", Static)
+                size = chart.content_size
                 chart.update(
                     self._render_chart(
                         self._graphable,
                         self._graph_signals,
                         self._graph_window_s,
+                        width=size.width or None,
+                        height=size.height or None,
                     )
                 )
             except Exception:

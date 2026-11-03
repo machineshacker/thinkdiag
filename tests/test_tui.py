@@ -560,8 +560,8 @@ class TestRenderGauge:
         assert "0" in out
         assert "100" in out
         assert "●" in out  # pivot
-        assert "▪" in out  # at least one needle cell
-        assert "50.00 %" in out
+        assert any(0x2801 <= ord(ch) <= 0x28FF for ch in out)  # braille dots
+        assert "50.0 %" in out
 
     def test_no_value_renders_open_pivot_no_needle(self):
         """With value=None the gauge has the open pivot and no needle marks."""
@@ -571,7 +571,7 @@ class TestRenderGauge:
             for line in app._render_gauge("X", None, 0.0, 100.0, "%")
         )
         assert "○" in out  # open pivot
-        assert "▪" not in out  # no needle squares
+        assert "●" not in out  # no needle pivot
         assert "--" in out
 
     def test_clamps_out_of_range_values(self):
@@ -631,8 +631,8 @@ class TestRenderPerformanceGauges:
         full = _strip_markup(app._render_performance_gauges({
             769: ("BMS_System_Data_0", {"sys_current": POWER_RESERVE_MAX_AMPS}),
         }))
-        assert "100.00 %" in zero
-        assert "0.00 %" in full
+        assert "100 %" in zero
+        assert " 0 %" in full
         # Raw amps shown as the secondary readout.
         assert f"{POWER_RESERVE_MAX_AMPS:.1f} A" in full
 
@@ -642,7 +642,7 @@ class TestRenderPerformanceGauges:
         out = _strip_markup(app._render_performance_gauges({
             769: ("BMS_System_Data_0", {"sys_current": -10.0}),
         }))
-        assert "100.00 %" in out
+        assert "100 %" in out
 
     def test_missing_snapshot_renders_placeholder(self):
         """An empty snapshot still renders all six cards with `--` placeholders."""
@@ -650,6 +650,156 @@ class TestRenderPerformanceGauges:
         out = _strip_markup(app._render_performance_gauges({}))
         assert out.count("--") >= 6
         assert "PACK VOLTAGE" in out
+
+
+class TestGaugePolish:
+    """Zones, readout formats, off-scale markers and stale data."""
+
+    def test_zone_level(self):
+        from think_diag.tui import gauge_zone_level
+        zones = [(None, 10.0, "crit"), (10.0, 25.0, "warn"), (90.0, None, "warn")]
+        assert gauge_zone_level(5.0, zones) == "crit"
+        assert gauge_zone_level(10.0, zones) == "warn"
+        assert gauge_zone_level(50.0, zones) is None
+        assert gauge_zone_level(95.0, zones) == "warn"
+        assert gauge_zone_level(None, zones) is None
+        assert gauge_zone_level(5.0, None) is None
+
+    def test_every_gauge_has_a_format(self):
+        for cfg in PERFORMANCE_GAUGE_CONFIG:
+            format(123.456, cfg["fmt"])
+
+    def test_readout_uses_format(self):
+        app = ThinkDiagApp()
+        out = _strip_markup("\n".join(
+            app._render_gauge("SPD", 65.4, 0.0, 140.0, "kph", fmt=".0f")
+        ))
+        assert "65 kph" in out
+        assert "65.4" not in out
+
+    def test_crit_zone_turns_readout_red(self):
+        app = ThinkDiagApp()
+        zones = [(None, 260.0, "crit")]
+        lines = app._render_gauge("V", 250.0, 240.0, 405.0, "V", zones=zones)
+        assert f"[bold {app._GAUGE_CRIT}]250.0[/]" in lines[-2]
+        ok = app._render_gauge("V", 350.0, 240.0, 405.0, "V", zones=zones, color="#5bb4e5")
+        assert "[bold #5bb4e5]350.0[/]" in ok[-2]
+
+    def test_off_scale_arrows(self):
+        app = ThinkDiagApp()
+        high = _strip_markup(app._render_gauge("X", 150.0, 0.0, 100.0, "%")[-2])
+        low = _strip_markup(app._render_gauge("X", -5.0, 0.0, 100.0, "%")[-2])
+        inside = _strip_markup(app._render_gauge("X", 50.0, 0.0, 100.0, "%")[-2])
+        assert "▶" in high and "◀" not in high
+        assert "◀" in low and "▶" not in low
+        assert "◀" not in inside and "▶" not in inside
+        # Reversed scale: above vmin (left end) is off the left side.
+        rev = _strip_markup(app._render_gauge("DOD", 120.0, 100.0, 0.0, "%")[-2])
+        assert "◀" in rev
+
+    def test_stale_gauge_greys_out(self):
+        app = ThinkDiagApp()
+        fresh = app._render_gauge("X", 50.0, 0.0, 100.0, "%", stale_s=0.2)
+        stale = app._render_gauge("X", 50.0, 0.0, 100.0, "%", stale_s=7.9)
+        assert "NO DATA" not in _strip_markup(fresh[-1])
+        assert "NO DATA 7s" in _strip_markup(stale[-1])
+        assert app._GAUGE_DIM in stale[-2]
+        widths = {len(_strip_markup(line)) for line in stale}
+        assert widths == {app._GAUGE_W}
+
+    def test_grid_marks_stale_frames_in_live_mode(self):
+        app = ThinkDiagApp()
+        now = time.monotonic()
+        app._frame_seen = {769: now, 611: now - 30.0}
+        out = _strip_markup(app._render_performance_gauges({
+            769: ("BMS_System_Data_0", {"sys_voltage": 330.0}),
+            611: ("PCU_Information_0", {"VehicleSpeed": 40.0}),
+        }))
+        assert out.count("NO DATA") == 1
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_frame_age_follows_trace_cursor(self):
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)):
+            tl = app._timeline
+            times = [t for m, t in zip(tl.messages, tl.times) if m.can_id == 769]
+            app._set_cursor(times[0] - 0.001)
+            assert app._frame_age(769) is None
+            app._set_cursor(times[0] + 0.1)
+            assert app._frame_age(769) == pytest.approx(0.1, abs=1e-6)
+            assert app._frame_age(0x7FF) is None
+
+
+class TestChartPolish:
+    """Chart sizing, round-number ticks and the min/max envelope."""
+
+    def _app_with(self, samples, key="769:Battery_Voltage"):
+        app = ThinkDiagApp()
+        app.db = load_dbc()
+        now = time.monotonic()
+        app._graph_history[key] = deque((now - 60 + t, v) for t, v in samples)
+        return app
+
+    def test_plot_size_fills_widget(self):
+        app = ThinkDiagApp()
+        W, H = app._chart_plot_size(2, 200, 40)
+        # Two signals: one left axis, one right axis, frame and legend.
+        assert W == 200 - 8 - 2 - 8 - 3 - app._CHART_LEGEND_W
+        assert H <= 40 - app._CHART_CHROME_ROWS
+        assert (H - 1) % 4 == 0
+        assert app._chart_plot_size(1, None, None) == (
+            app._CHART_WIDTH, app._CHART_HEIGHT
+        )
+        # Tiny widgets clamp to the minimum.
+        W, H = app._chart_plot_size(1, 20, 5)
+        assert W == app._CHART_MIN_WIDTH and H == app._CHART_MIN_HEIGHT
+
+    def test_rendered_lines_fit_width(self):
+        app = self._app_with([(t, 300 + t) for t in range(0, 60, 2)])
+        out = app._render_chart([], {"769:Battery_Voltage"}, 60.0, width=150, height=30)
+        lines = [_strip_markup(line) for line in out.splitlines()]
+        assert max(len(line) for line in lines) <= 150
+        assert len(lines) <= 30
+
+    def test_ticks_are_round_numbers(self):
+        app = self._app_with([(1, 312.3), (30, 348.9), (59, 330.0)])
+        out = _strip_markup(app._render_chart([], {"769:Battery_Voltage"}, 60.0))
+        for label in ("350", "340", "330", "320", "310"):
+            assert f"{label:>8}┤" in out
+        # Legend still reports the true range.
+        assert "312.30 .. 348.90" in out
+
+    def test_envelope_shows_spike_hidden_by_mean(self):
+        # Many samples per column with one big spike: the mean stays low but
+        # the min..max shading reaches up.
+        samples = [(i * 0.05, 0.0) for i in range(1200)]
+        samples[600] = (30.0, 100.0)
+        app = self._app_with(samples)
+        out = _strip_markup(app._render_chart([], {"769:Battery_Voltage"}, 60.0))
+        assert "░" in out.split("WINDOW")[0]
+        assert "100.0" in out  # axis reaches the spike
+
+    def test_flat_signal_renders_without_envelope(self):
+        app = self._app_with([(t, 5.0) for t in range(0, 60)])
+        out = _strip_markup(app._render_chart([], {"769:Battery_Voltage"}, 60.0))
+        plot = out.split("WINDOW")[0]
+        assert "●" in plot
+        assert "░" not in plot.replace("░ min..max", "")
+
+    @pytest.mark.skipif(not SAMPLE_TRC.exists(), reason="sample .trc not found")
+    @pytest.mark.asyncio
+    async def test_trace_bins_are_cached(self):
+        from think_diag.tui import CHARGE_DISCHARGE_GRAPH_IDS
+        app = ThinkDiagApp(trc_path=str(SAMPLE_TRC))
+        async with app.run_test(size=(160, 60)):
+            app._populate_history_from_trc(CHARGE_DISCHARGE_GRAPH_IDS)
+            graphable = app._build_graphable_signals(CHARGE_DISCHARGE_GRAPH_IDS)
+            key = f"{graphable[0][0]}:{graphable[0][1]}"
+            first = app._render_chart(graphable, {key}, 60.0)
+            assert len(app._bin_cache) == 1
+            assert app._render_chart(graphable, {key}, 60.0) == first
+            assert len(app._bin_cache) == 1
 
 
 class TestPerformanceView:

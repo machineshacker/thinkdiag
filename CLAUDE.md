@@ -9,11 +9,5 @@
 - doc/trc contains trace files which can be used for testing
 
 TODO: 
-- Add reset capability to the CDCM built from docs in the cdcm directory 
-- The CDCM reset button should be added to the CDCM sub menu within the tool. It should send the hex 0x776 per the docs. 
-- Check that the CDCM reset has been confirmed. Read 0x77E per the docs. 
-- Post CDCM reset send the BMS reset signal to clear the codes. Code 61E. 
-- listen for code 61F from the BMS. Clear the warning from the tool and hide the reset buttons. 
-- The CDCM directory has emulation for the entire car. Add this testing to the thinkdiag tool. 
 
 
