@@ -7,6 +7,7 @@
 - set up tests alongside new features
 - doc/ contains documentation and dbc files
 - doc/trc contains trace files which can be used for testing
+- web/ is a browser port (TypeScript, Vite, Web Serial); see web/README.md. Run `npm test` in web/. After DBC or fault-rule changes run `npm run gen` there
 
 TODO: 
 

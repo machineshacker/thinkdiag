@@ -11,7 +11,7 @@ from think_diag.elm327 import ELM327_DEFAULT_BAUD
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="think-diag",
-        description="Terminal diagnostic tool for the Ford Think City electric vehicle.",
+        description="Terminal diagnostic tool for the Think City electric vehicle.",
     )
     parser.add_argument(
         "trc_file",

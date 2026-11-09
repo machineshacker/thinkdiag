@@ -374,7 +374,7 @@ class ThinkDiagApp(App):
     """Think-Diag Terminal User Interface."""
 
     TITLE = "Think-Diag"
-    SUB_TITLE = "Ford Think City Diagnostics"
+    SUB_TITLE = "Think City Diagnostics"
 
     CSS = """
     Screen {
@@ -975,7 +975,7 @@ class ThinkDiagApp(App):
                 yield Static("", id="td-cap-top")
                 yield Static(
                     "[#3b4354]\u2570\u2501\u2501[/]  "
-                    "THINK-DIAG  \u2014  FORD THINK CITY DIAGNOSTICS",
+                    "THINK-DIAG  \u2014  THINK CITY DIAGNOSTICS",
                     id="td-title",
                 )
 
@@ -1154,7 +1154,7 @@ class ThinkDiagApp(App):
         else:
             title.update(
                 "[#3b4354]\u2570\u2501\u2501[/]  "
-                "THINK-DIAG  \u2014  FORD THINK CITY DIAGNOSTICS"
+                "THINK-DIAG  \u2014  THINK CITY DIAGNOSTICS"
             )
 
     def action_open_trace(self, folder: Path | None = None) -> None:

@@ -1,5 +1,5 @@
 # thinkdiag
-Terminal user interface diagnostic tool for Ford Think City vehicles.
+Terminal user interface diagnostic tool for Think City vehicles.
 
 ## Usage
 
