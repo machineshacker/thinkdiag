@@ -29,22 +29,22 @@ npm run build      # static site in web/dist/
 
 ## Look
 
-LCARS-style (Next Generation era), matching the TUI: elbow frame, a rail of
+LCARS-style (Next Generation era), matching what started in the TUI: elbow frame, a rail of
 blocks for actions and views, pill controls, condensed uppercase type. It
 is dark only. The Antonio font (SIL OFL) is bundled from
 `@fontsource/antonio`, so the page needs no network for fonts. Theme
-tokens are at the top of `src/style.css`. Status colours (lemon warning,
-deep red critical, green OK) are reserved for the car's state — faults,
+tokens are at the top of `src/style.css`. Status colours (Yellow warning,
+deep red critical, green OK) are reserved for the car's state. faults,
 warnings, gauge zones, fault mode — and kept at least 15 OKLab ΔE from
 every frame colour, so the two never blend. App messages use blue (notice)
 or frame orange (error); recording is blue with a dot; stored faults use
 chrome colours (latched lilac, history teal). Red and green are not
-distinguishable for red-green colour blindness, so every status use also
+distinguishable for common colour blindness, so every status use also
 has a label or symbol (▲, ✓, ✗).
 
 ## What works
 
-- **Connect adapter** — CH340 "CANable" analyzers. Auto-detects the binary
+- **Connect adapter** : CH340 "CANable" analyzers. Auto-detects the binary
   `AA…55` protocol vs SLCAN the same way `can.detect_bus_protocol` does.
   Baud defaults to 2 Mbaud; change it under *Adapter settings*.
 - **Signal table** — every ID seen, decoded against `ThinkCAN.dbc`, with
@@ -53,7 +53,7 @@ has a label or symbol (▲, ✓, ✗).
   its messages, labelled by hex ID or name (HEX ID / NAME switch). The text
   filter (ID, message or signal name) combines with the buttons. Raw frames
   fold away under the table.
-- **Faults / warnings** — same signal selection as the TUI. Choice labels
+- **Faults / warnings** : same signal selection as the TUI. Choice labels
   such as "No error" / "Error not present" are treated as all-clear. A
   warning shows only when its label names a problem ("Error present",
   "Missing sensor", "Very Low (RED)"); normal states like "Light On" or
@@ -62,22 +62,20 @@ has a label or symbol (▲, ✓, ✗).
   Signals listed in `src/can/ignored.ts` (front demist, not fitted to North
   American cars; charger rectifier ID fields) never raise alerts but still
   decode in the table.
-- **Latched faults / fault history** — stored faults get their own sidebar
+- **Latched faults / fault history** : stored faults get their own sidebar
   sections instead of appearing under live faults/warnings. Latched: BMS
   `Latched_Flt_*` (0x722), held until cleared. History, grouped by source:
   VCU stored short and open circuits (0x443/0x444) and BMS `History_Flt_*`
   (0x723). Both are configured in `src/can/stored.ts`.
-- **Gauges** — state of charge (100 − DOD), speed, power reserve (reads
-  up to 120% while charging), pack voltage, LVDC, PCU temp, battery temp,
-  charger temp (with charger in/out underneath) and charge power (nominal
-  W × available %), with warning/critical zones, out-of-range and
+- **Gauges** : state of charge , speed, power reserve , pack voltage, LVDC, PCU temp, battery temp,
+  charger temp  and charge power, with warning/critical zones, out-of-range and
   "no data" states. Status is spelled out in text, not only colour.
-- **Charts** — Performance and Charge/discharge groups, one panel per
-  selected signal on a shared time axis (mean line over a min–max band),
-  windows 30 s–6 h (plus "All" for traces), hover crosshair with values,
+- **Charts** : Performance and Charge/discharge groups, one panel per
+  selected signal on a shared time axis,
+  windows 30 s–6 h , hover crosshair with values,
   and click-to-seek during trace playback. Live history is kept at 4 Hz
   for 6 h.
-- **Fault status** — a rail button that blinks red (steady if the OS asks
+- **Fault status** : a rail button that blinks red (steady if the OS asks
   for reduced motion) when the car is in fault mode: the BMS reports a
   Service or Key-cycle contactor fault, needs a service reset, or the CDCM
   PTC "HV missing" latch is set. Its view shows the EDL_Data00 codes with
@@ -88,15 +86,15 @@ has a label or symbol (▲, ✓, ✗).
     ClearDiagnosticInformation), expects 0x77E `03 54 FF 00`, then the BMS
     reset. See `cdcm/docs/CDCM_firmware.md`.
 
-  Same gating as the TUI (BMS: service fault; CDCM: latch present), live
+  Same gating the early TUI used. (BMS: service fault; CDCM: latch present), live
   adapter only, and two presses: the first names the frame, the second
   sends. Unlike the TUI, a BMS reset with no ack fails after 3 s instead of
   waiting forever. Transmitted frames go in the raw log and any recording
   as `Tx`.
-- **Open trace** — PCAN-View `.trc` playback with seek and 0.25–8× speed.
-- **Record** — live traffic saved as a `.trc` download (TUI-compatible).
+- **Open trace** : PCAN-View `.trc` playback with seek and 0.25–8× speed.
+- **Record** : live traffic saved as a `.trc` download (TUI-compatible).
 
-Not yet ported: the TUI's other filtered views (TPMS, ABS, RCM…), ELM327,
+Not yet ported todos: the TUI's other filtered views (TPMS, ABS, RCM…), ELM327,
 and the simulator as a connection option.
 
 ## Layout
