@@ -1,0 +1,1801 @@
+/*
+ * LCARS-style theme (Next Generation era), matching the TUI's frame:
+ * black screen, an elbow sweeping from the left rail into the title bar,
+ * rectangular rail buttons with labels set bottom-right, pill controls,
+ * condensed uppercase type.  Dark only, by design.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* LCARS chrome */
+  --lc-orange: #ff9c00;
+  --lc-peach: #ffcc99;
+  --lc-teal: #66cccc;
+  --lc-lilac: #cc99cc;
+  --lc-periwinkle: #9999ff;
+  --lc-blue: #99ccff;
+  --lc-tan: #d6a07a;
+  --lc-slate: #3b4354; /* the TUI's frame colour, for inactive chrome */
+
+  /* Screen */
+  --bg: #000000;
+  --surface: #000000;
+  --panel: #0c0c14;
+  --border: #2a2a3a;
+  --text: #f4e8d8;
+  --muted: #a59a8f;
+  --accent: var(--lc-orange);
+  --row-hover: #16161f;
+
+  /* Status: reserved for the car's state (faults, warnings, gauge zones,
+     fault mode) and never used as chrome, controls or app messages.
+     Picked to sit >= 15 OKLab ΔE from every chrome colour above (warning is
+     a lemon, not the frame's orange/peach; critical a deep red, not salmon).
+     Red and green are not CVD-safe as a pair, so every status use also
+     carries text or a symbol. */
+  --status-warning: #f5f53d;
+  --status-critical: #ee2222;
+  --status-good: #0ca30c;
+  --fault-bg: #2a0808;
+  --warn-bg: #23230a;
+
+  /* App messages and in-flight actions (not car status) */
+  --info: var(--lc-blue);
+  --info-bg: #0d1a26;
+
+  /* Charts & gauges (validated on black: lightness, chroma, contrast) */
+  --series-1: #6688ee;
+  --grid: #26262f;
+  --axis-ink: #b3a89c;
+
+  /* Frame geometry */
+  --rail: 168px;
+  --bar: 22px;
+  --elbow-h: 64px;
+  --gap: 5px;
+
+  --font: "Antonio", "Arial Narrow", "Roboto Condensed", sans-serif-condensed, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  font-family: var(--font);
+  font-size: 16px;
+  letter-spacing: 0.02em;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.mono {
+  font-family: var(--mono);
+  letter-spacing: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+/* ===================================================================
+ * Frame
+ * =================================================================== */
+
+.lcars {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100vh;
+  min-height: 34rem;
+  padding: 10px 12px;
+  gap: var(--gap);
+}
+
+.frame-top,
+.frame-bottom {
+  display: flex;
+  gap: var(--gap);
+}
+
+/* The elbow: a rail-width block whose outer corner sweeps round and whose
+   inner corner is cut by a smaller concave curve, so rail and bar join. */
+.elbow {
+  position: relative;
+  flex: 0 0 calc(var(--rail) + 48px);
+  height: var(--elbow-h);
+  background: var(--lc-orange);
+}
+
+.elbow::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  width: 48px;
+  height: calc(var(--elbow-h) - var(--bar));
+  background: var(--bg);
+}
+
+.elbow-top {
+  border-top-left-radius: 72px 56px;
+}
+
+.elbow-top::after {
+  bottom: 0;
+  border-top-left-radius: 24px;
+}
+
+.elbow-bottom {
+  border-bottom-left-radius: 72px 56px;
+  background: var(--lc-lilac);
+}
+
+.elbow-bottom::after {
+  top: 0;
+  border-bottom-left-radius: 24px;
+}
+
+.bar-row {
+  flex: 1;
+  display: flex;
+  gap: var(--gap);
+  min-width: 0;
+  height: var(--elbow-h);
+}
+
+.bar-row-top {
+  align-items: flex-start;
+}
+
+.bar-row-bottom {
+  align-items: flex-end;
+}
+
+.bar {
+  height: var(--bar);
+  background: var(--lc-orange);
+}
+
+.bar-row-bottom .bar {
+  background: var(--lc-lilac);
+}
+
+.bar-long {
+  flex: 1;
+  min-width: 24px;
+}
+
+.bar-short {
+  flex: 0 0 64px;
+}
+
+.bar-cap {
+  flex: 0 0 40px;
+  border-radius: 0 999px 999px 0;
+}
+
+.bar-row-top .bar-cap {
+  background: var(--lc-teal);
+}
+
+.bar-row-bottom .bar-short {
+  background: var(--lc-periwinkle);
+}
+
+.title {
+  margin: 0;
+  line-height: 1;
+  font-size: 2.3rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--lc-orange);
+  white-space: nowrap;
+  margin-top: -3px;
+}
+
+.title-sub {
+  font-size: 1.1rem;
+  font-weight: 400;
+  color: var(--lc-peach);
+  letter-spacing: 0.08em;
+  margin-left: 0.4rem;
+}
+
+.status,
+.stats {
+  line-height: var(--bar);
+  font-size: 1.05rem;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--lc-peach);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 60%;
+}
+
+.status[data-state="live"] {
+  color: var(--lc-blue);
+}
+
+.status[data-state="live"]::before {
+  content: "● ";
+}
+
+.status[data-state="trace"] {
+  color: var(--lc-orange);
+}
+
+.stats {
+  color: var(--lc-lilac);
+}
+
+.frame-body {
+  display: flex;
+  gap: var(--gap);
+  min-height: 0;
+}
+
+/* ===================================================================
+ * Rail
+ * =================================================================== */
+
+.rail {
+  flex: 0 0 var(--rail);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.rail-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.rail-btn {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  min-height: 52px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-align: right;
+  color: #000;
+  cursor: pointer;
+  user-select: none;
+}
+
+.rail-btn[hidden] {
+  display: none;
+}
+
+.rail-btn:hover:not(:disabled) {
+  filter: brightness(1.15);
+}
+
+.rail-btn:disabled {
+  background: var(--lc-slate);
+  color: #8a93a6;
+  cursor: default;
+}
+
+/* Selected view: brighter block plus a black notch, so the cue isn't colour alone. */
+.rail-btn[role="tab"] {
+  position: relative;
+  background: var(--lc-slate);
+  color: var(--lc-blue);
+}
+
+.rail-btn[role="tab"][aria-selected="true"] {
+  background: var(--lc-blue);
+  color: #000;
+}
+
+.rail-btn[role="tab"][aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  background: #000;
+}
+
+/* Recording is an app state, not a fault: bright blue with a dot. */
+.rail-btn.recording {
+  background: var(--lc-blue);
+}
+
+.rail-btn.recording::before {
+  content: "● ";
+  white-space: pre;
+}
+
+.rail-gap {
+  flex: 0 0 14px;
+}
+
+.rail-fill {
+  flex: 1;
+  min-height: 40px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 4px 10px;
+}
+
+.rail-code {
+  color: #000;
+  font-size: 0.85rem;
+  letter-spacing: 0.1em;
+}
+
+.c-orange {
+  background: var(--lc-orange);
+}
+.c-peach {
+  background: var(--lc-peach);
+}
+.c-lilac {
+  background: var(--lc-lilac);
+}
+.c-periwinkle {
+  background: var(--lc-periwinkle);
+}
+.c-blue {
+  background: var(--lc-blue);
+}
+.c-tan {
+  background: var(--lc-tan);
+}
+
+/* ===================================================================
+ * Screen
+ * =================================================================== */
+
+.screen {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 4px 4px 10px;
+  min-height: 0;
+}
+
+.panes {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 17.5rem minmax(0, 1fr);
+  gap: 18px;
+}
+
+.alerts,
+.signals {
+  min-height: 0;
+  overflow: auto;
+}
+
+.signals {
+  display: flex;
+  flex-direction: column;
+}
+
+.view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.view[hidden] {
+  display: none;
+}
+
+/* LCARS section header: a rounded colour cap, then the label. */
+.lc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--head, var(--lc-orange));
+}
+
+.lc-head::before {
+  content: "";
+  flex: 0 0 28px;
+  height: 18px;
+  border-radius: 999px 0 0 999px;
+  background: var(--head, var(--lc-orange));
+}
+
+.lc-head::after {
+  content: "";
+  order: 3;
+  flex: 1;
+  height: 4px;
+  background: var(--head, var(--lc-orange));
+  opacity: 0.35;
+}
+
+.h-fault {
+  --head: var(--status-critical);
+}
+.h-warn {
+  --head: var(--status-warning);
+}
+/* Stored faults use chrome colours, not status ones: they're records, not live state. */
+.h-latched {
+  --head: var(--lc-lilac);
+}
+.h-history {
+  --head: var(--lc-teal);
+}
+.h-data {
+  --head: var(--lc-orange);
+}
+.h-raw {
+  --head: var(--lc-tan);
+}
+.h-about {
+  --head: var(--lc-tan);
+}
+
+.count {
+  order: 2;
+  min-width: 1.8em;
+  padding: 0 0.5em;
+  border-radius: 999px;
+  background: var(--head, var(--lc-orange));
+  color: #000;
+  text-align: center;
+  font-size: 0.95rem;
+}
+
+.empty {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.9rem;
+}
+
+/* ---- Controls (pills) ---- */
+
+.pill,
+button.pill {
+  font: inherit;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #000;
+  border: 0;
+  border-radius: 999px;
+  padding: 0.3rem 1rem;
+  cursor: pointer;
+}
+
+.pill:hover {
+  filter: brightness(1.15);
+}
+
+select,
+.pill-select,
+input[type="search"] {
+  font: inherit;
+  color: var(--lc-peach);
+  background: #000;
+  border: 2px solid var(--lc-lilac);
+  border-radius: 999px;
+  padding: 0.25rem 0.9rem;
+}
+
+input[type="search"]::placeholder {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* ---- Settings ---- */
+
+.settings summary {
+  display: inline-block;
+  cursor: pointer;
+  list-style: none;
+  padding: 0.2rem 1rem;
+  border-radius: 999px;
+  background: var(--lc-tan);
+  color: #000;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.settings summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings[open] summary {
+  background: var(--lc-peach);
+}
+
+.settings-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.5rem;
+  padding: 0.75rem 0 0.25rem 0.25rem;
+}
+
+.settings-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  color: var(--lc-peach);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.9rem;
+}
+
+.settings-grid label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--lc-orange);
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+/* ---- Banners ---- */
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0.75rem 0.4rem 0;
+  border-left: 18px solid var(--info);
+  border-radius: 999px 0 0 999px;
+  background: var(--info-bg);
+}
+
+.banner-tag {
+  padding-left: 0.6rem;
+  color: var(--info);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* App errors (connection, file) are not car faults: frame orange, labelled. */
+.banner.error {
+  border-left-color: var(--lc-orange);
+  background: #24160a;
+  padding-left: 0.75rem;
+}
+
+.banner.error::before {
+  content: "Error";
+  color: var(--lc-orange);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.banner[hidden] {
+  display: none;
+}
+
+/* ---- Playback ---- */
+
+.playback {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.playback[hidden] {
+  display: none;
+}
+
+.playback #play {
+  min-width: 3.2rem;
+}
+
+.readout {
+  color: var(--lc-orange);
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  appearance: none;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--lc-slate);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--lc-slate);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 30px;
+  height: 20px;
+  margin-top: -6px;
+  border-radius: 999px;
+  background: var(--lc-orange);
+  border: 2px solid #000;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 30px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--lc-orange);
+  border: 2px solid #000;
+}
+
+/* ===================================================================
+ * Alerts
+ * =================================================================== */
+
+.alert-list {
+  list-style: none;
+  margin: 0 0 1.25rem;
+  padding: 0;
+}
+
+.alert-list li {
+  position: relative;
+  padding: 0.3rem 0.5rem 0.3rem 1.4rem;
+  margin-bottom: 3px;
+  line-height: 1.25;
+  background: var(--panel);
+}
+
+.alert-list li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  background: var(--item, var(--lc-slate));
+}
+
+.alert-list li.empty {
+  background: none;
+  padding-left: 0;
+}
+
+.alert-list li.empty::before,
+.alert-list li.group::before {
+  display: none;
+}
+
+.alert-list li .sig {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  letter-spacing: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.alert-list li .sig + div {
+  color: var(--lc-peach);
+  font-size: 0.9rem;
+}
+
+#faults {
+  --item: var(--status-critical);
+}
+#faults li:not(.empty) {
+  background: var(--fault-bg);
+}
+#warnings {
+  --item: var(--status-warning);
+}
+#warnings li:not(.empty) {
+  background: var(--warn-bg);
+}
+#latched {
+  --item: var(--lc-lilac);
+}
+#history {
+  --item: var(--lc-teal);
+}
+
+#history li.group {
+  background: none;
+  padding: 0.35rem 0 0.15rem;
+  color: var(--lc-lilac);
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.alert-note {
+  margin: -0.2rem 0 0.5rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  line-height: 1.3;
+}
+
+/* ===================================================================
+ * Signals table
+ * =================================================================== */
+
+.signals-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.signals-head .lc-head {
+  flex: 1;
+  margin: 0;
+}
+
+.signals-head input {
+  flex: 0 1 20rem;
+  min-width: 10rem;
+}
+
+/* ---- Message filter block ---- */
+
+.message-filter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 12px;
+  margin-bottom: 0.6rem;
+}
+
+.mf-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mf-row[hidden] {
+  display: none;
+}
+
+.mf-messages {
+  grid-column: 1 / -1;
+  padding-left: 14px;
+  border-left: 6px solid var(--sys-active, var(--lc-slate));
+}
+
+.mf-systems {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.mf-mode {
+  grid-row: 1;
+  grid-column: 2;
+  align-self: start;
+}
+
+/* Hex IDs keep their lowercase "0x" despite the LCARS uppercase. */
+.mf-btn.mf-hex {
+  text-transform: none;
+}
+
+.mf-btn {
+  --sys: var(--lc-orange);
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  min-height: 34px;
+  min-width: 4.6rem;
+  padding: 3px 8px 3px 14px;
+  border: 0;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: var(--lc-slate);
+  color: var(--sys);
+  cursor: pointer;
+}
+
+.mf-btn:hover {
+  filter: brightness(1.2);
+}
+
+.mf-btn[aria-pressed="true"] {
+  background: var(--sys);
+  color: #000;
+}
+
+/* Selected also gets a notch, so the cue isn't colour alone. */
+.mf-btn[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background: #000;
+}
+
+.mf-sys:first-child {
+  border-radius: 999px 0 0 999px;
+  padding-left: 1rem;
+}
+
+.mf-sys:first-child::before {
+  display: none;
+}
+
+.mf-count {
+  font-size: 0.75rem;
+  opacity: 0.8;
+}
+
+.mf-msg {
+  min-height: 30px;
+  font-size: 0.85rem;
+}
+
+.lc-orange { --sys: var(--lc-orange); }
+.lc-peach { --sys: var(--lc-peach); }
+.lc-lilac { --sys: var(--lc-lilac); }
+.lc-teal { --sys: var(--lc-teal); }
+.lc-periwinkle { --sys: var(--lc-periwinkle); }
+.lc-blue { --sys: var(--lc-blue); }
+.lc-tan { --sys: var(--lc-tan); }
+
+.table-wrap {
+  overflow: auto;
+  min-height: 14rem;
+  flex: 1;
+}
+
+/* The Signals view scrolls as a whole if the filter block and table don't fit. */
+#view-signals {
+  overflow-y: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #000;
+  text-align: left;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--lc-orange);
+  border-bottom: 3px solid var(--lc-orange);
+  padding: 0.25rem 0.5rem;
+}
+
+td {
+  padding: 0.15rem 0.5rem;
+  white-space: nowrap;
+}
+
+.num {
+  text-align: right;
+}
+
+tr.msg td {
+  padding-top: 0.5rem;
+  color: var(--lc-lilac);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+tr.msg td.id {
+  font-family: var(--mono);
+  letter-spacing: 0;
+  color: var(--lc-orange);
+}
+
+tr.sig td:nth-child(2) {
+  padding-left: 1.5rem;
+  color: var(--lc-peach);
+}
+
+tr.sig td.value {
+  color: var(--text);
+  /* Long choice labels wrap instead of pushing the table past the pane. */
+  white-space: normal;
+  min-width: 6rem;
+  max-width: 18rem;
+}
+
+tr.sig td:nth-child(4) {
+  color: var(--muted);
+}
+
+tr.sig:hover td {
+  background: var(--row-hover);
+}
+
+tr.sig td.value.fault {
+  color: var(--status-critical);
+  font-weight: 700;
+}
+
+tr.sig td.value.fault::before {
+  content: "▲ ";
+}
+
+tr.unknown td {
+  color: var(--muted);
+}
+
+/* ---- Raw log ---- */
+
+.rawlog {
+  flex: none;
+  margin-top: 0.75rem;
+}
+
+.rawlog summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.rawlog summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Fold indicator after the label: ▸ closed, ▾ open. */
+.rawlog summary::before {
+  content: "▸";
+  flex: 0 0 28px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  color: #000;
+  font-size: 0.8rem;
+}
+
+.rawlog[open] summary::before {
+  content: "▾";
+}
+
+.rawlog[open] #raw {
+  height: clamp(6rem, 22vh, 11rem);
+}
+
+#raw {
+  margin: 0;
+  overflow: auto;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  white-space: pre;
+  color: var(--lc-tan);
+}
+
+/* ===================================================================
+ * Gauges
+ * =================================================================== */
+
+.gauge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
+  gap: 14px;
+  overflow: auto;
+}
+
+.gauge {
+  margin: 0;
+  padding: 0 0.5rem 0.6rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: var(--panel);
+  border-radius: 0 0 18px 18px;
+}
+
+.gauge-label {
+  align-self: stretch;
+  margin: 0 -0.5rem 0.4rem;
+  padding: 0.15rem 0.75rem 0.15rem 0;
+  border-radius: 0 0 0 0;
+  background: var(--lc-periwinkle);
+  color: #000;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  text-align: right;
+}
+
+.gauge[data-level="warn"] .gauge-label {
+  background: var(--status-warning);
+}
+
+.gauge[data-level="crit"] .gauge-label {
+  background: var(--status-critical);
+}
+
+.gauge[data-level="stale"] .gauge-label,
+.gauge.no-value .gauge-label {
+  background: var(--lc-slate);
+  color: #b8c0cf;
+}
+
+.gauge-svg {
+  width: 100%;
+  max-width: 15rem;
+  overflow: visible;
+}
+
+.g-track {
+  fill: none;
+  stroke: #1d1d28;
+  stroke-width: 10;
+}
+
+.g-zone {
+  fill: none;
+  stroke-width: 10;
+}
+
+.g-zone-none {
+  stroke: none;
+}
+
+.g-zone-warn {
+  stroke: var(--status-warning);
+  /* Lemon at half opacity on black reads as olive; keep it clearly yellow. */
+  opacity: 0.8;
+}
+
+.g-zone-crit {
+  stroke: var(--status-critical);
+  opacity: 0.55;
+}
+
+.g-tick {
+  stroke: var(--lc-lilac);
+  stroke-width: 2;
+}
+
+.g-tick-label {
+  fill: var(--axis-ink);
+  font-family: var(--font);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.g-progress {
+  fill: none;
+  stroke: var(--series-1);
+  stroke-width: 4;
+  stroke-linecap: round;
+  opacity: 0.6;
+}
+
+.g-needle {
+  stroke: var(--series-1);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.g-hub {
+  fill: var(--series-1);
+  stroke: #000;
+  stroke-width: 2;
+}
+
+.gauge[data-level="warn"] .g-needle,
+.gauge[data-level="warn"] .g-progress {
+  stroke: var(--status-warning);
+}
+.gauge[data-level="warn"] .g-hub {
+  fill: var(--status-warning);
+}
+.gauge[data-level="crit"] .g-needle,
+.gauge[data-level="crit"] .g-progress {
+  stroke: var(--status-critical);
+}
+.gauge[data-level="crit"] .g-hub {
+  fill: var(--status-critical);
+}
+.gauge[data-level="stale"] .g-needle,
+.gauge[data-level="stale"] .g-progress,
+.gauge.no-value .g-needle {
+  stroke: var(--muted);
+}
+.gauge[data-level="stale"] .g-hub,
+.gauge.no-value .g-hub {
+  fill: var(--muted);
+}
+.gauge[data-level="stale"] .gauge-readout {
+  color: var(--muted);
+}
+
+.gauge-readout {
+  margin-top: -0.4rem;
+}
+
+.gauge-value {
+  font-size: 2.1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.gauge-unit {
+  color: var(--lc-peach);
+  text-transform: uppercase;
+}
+
+.gauge-status,
+.gauge-secondary {
+  min-height: 1.4rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.gauge-status.warn,
+.gauge-status.crit,
+.gauge-status.stale {
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  font-weight: 700;
+  color: #000;
+}
+
+.gauge-status.warn {
+  background: var(--status-warning);
+}
+
+.gauge-status.crit {
+  background: var(--status-critical);
+}
+
+.gauge-status.stale {
+  background: var(--lc-slate);
+  color: #c8cfdb;
+}
+
+/* ===================================================================
+ * Charts
+ * =================================================================== */
+
+.charts {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.chart-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 0.6rem;
+}
+
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.seg button {
+  font: inherit;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border: 0;
+  border-radius: 0;
+  padding: 0.3rem 0.8rem;
+  background: var(--lc-slate);
+  color: var(--lc-peach);
+  cursor: pointer;
+}
+
+.seg button:first-child {
+  border-radius: 999px 0 0 999px;
+  padding-left: 1rem;
+}
+
+.seg button:last-child {
+  border-radius: 0 999px 999px 0;
+  padding-right: 1rem;
+}
+
+.seg button[aria-pressed="true"] {
+  background: var(--lc-orange);
+  color: #000;
+}
+
+.chart-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.6rem;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.chip-label {
+  min-width: 11rem;
+  color: var(--lc-lilac);
+  font-size: 0.9rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.chip {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.12rem 0.75rem;
+  border: 2px solid var(--lc-periwinkle);
+  border-radius: 999px;
+  background: #000;
+  color: var(--lc-periwinkle);
+  cursor: pointer;
+}
+
+.chip[aria-pressed="true"] {
+  background: var(--lc-periwinkle);
+  color: #000;
+  font-weight: 600;
+}
+
+.chart-panels {
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  flex: 1;
+}
+
+.chart-empty {
+  padding: 1rem 0;
+}
+
+.panel {
+  margin-bottom: 0.6rem;
+}
+
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding-left: 52px;
+  font-size: 0.95rem;
+}
+
+.panel-key {
+  width: 14px;
+  height: 3px;
+  background: var(--series-1);
+  align-self: center;
+  border-radius: 2px;
+}
+
+.panel-title {
+  font-weight: 700;
+  color: var(--lc-peach);
+  letter-spacing: 0.04em;
+}
+
+.panel-msg,
+.panel-range {
+  font-size: 0.85rem;
+}
+
+.panel-value {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.panel-svg {
+  display: block;
+  cursor: crosshair;
+}
+
+.c-grid {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+
+.c-tick {
+  fill: var(--axis-ink);
+  font-family: var(--font);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.c-band {
+  fill: var(--series-1);
+  opacity: 0.2;
+}
+
+.c-line {
+  fill: none;
+  stroke: var(--series-1);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.c-cursor {
+  stroke: var(--lc-orange);
+  stroke-width: 2;
+}
+
+.c-hover {
+  stroke: var(--axis-ink);
+  stroke-width: 1;
+}
+
+.c-dot {
+  fill: var(--series-1);
+  stroke: #000;
+  stroke-width: 2;
+}
+
+.c-empty {
+  fill: var(--muted);
+  font-family: var(--font);
+  font-size: 13px;
+  text-transform: uppercase;
+}
+
+.chart-axis svg {
+  display: block;
+}
+
+/* ===================================================================
+ * Fault status: rail button and view
+ * =================================================================== */
+
+.rail-fault {
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 0;
+  min-height: 64px;
+  background: var(--lc-slate);
+  color: var(--lc-peach);
+}
+
+.rail-fault-state {
+  font-size: 0.8rem;
+  letter-spacing: 0.1em;
+  opacity: 0.85;
+}
+
+.rail-btn.rail-fault[aria-selected="true"] {
+  background: var(--lc-peach);
+  color: #000;
+}
+
+/* Red alert: alternate full red and dark red, once a second (well under the
+   3 flashes/s seizure threshold).  Label also reads "Fault mode". */
+.rail-btn.rail-fault.fault-mode {
+  background: var(--status-critical);
+  color: #000;
+  animation: lcars-red-alert 1s steps(1, end) infinite;
+}
+
+@keyframes lcars-red-alert {
+  0% {
+    background: var(--status-critical);
+    color: #000;
+  }
+  50% {
+    background: #4a0808;
+    color: var(--status-critical);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail-btn.rail-fault.fault-mode {
+    animation: none;
+  }
+}
+
+/* ===================================================================
+ * About view
+ * =================================================================== */
+
+.about {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22px;
+  align-items: flex-start;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.about-text {
+  flex: 1 1 22rem;
+  max-width: 44rem;
+  line-height: 1.5;
+}
+
+.about-text p {
+  margin: 0 0 1rem;
+}
+
+.about-text .lc-head:not(:first-child) {
+  margin-top: 1.5rem;
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.about-links a {
+  padding: 0.3rem 1rem;
+  border-radius: 999px;
+  background: var(--lc-tan);
+  color: #000;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-decoration: none;
+}
+
+.about-links a:hover,
+.about-links a:focus-visible {
+  background: var(--lc-peach);
+}
+
+.about-photo {
+  flex: 0 1 18rem;
+  width: 18rem;
+  max-width: 100%;
+  height: auto;
+  border-left: 22px solid var(--lc-tan);
+  border-radius: 999px 0 0 999px / 48px 0 0 48px;
+}
+
+.fault-panel {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.fs-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin-bottom: 1rem;
+  padding: 0.45rem 1rem 0.45rem 0;
+  border-left: 22px solid var(--banner, var(--lc-slate));
+  border-radius: 999px 0 0 999px;
+  background: var(--panel);
+}
+
+.fs-banner[data-mode="fault"] {
+  --banner: var(--status-critical);
+  background: var(--fault-bg);
+}
+
+.fs-banner[data-mode="ok"] {
+  --banner: var(--status-good);
+}
+
+.fs-banner-tag {
+  padding-left: 0.6rem;
+  font-size: 1.4rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--banner, var(--muted));
+  white-space: nowrap;
+}
+
+.fs-banner[data-mode="fault"] .fs-banner-tag {
+  color: var(--status-critical);
+}
+
+.fs-banner-text {
+  color: var(--lc-peach);
+}
+
+.fs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+  gap: 18px 22px;
+  align-items: start;
+}
+
+.fs-related {
+  grid-column: 1 / -1;
+}
+
+.fs-rel-list {
+  --item: var(--status-critical);
+}
+
+/* Hex IDs keep their lowercase "0x" inside uppercase headings. */
+.lc-head .hex {
+  text-transform: none;
+  font-family: var(--mono);
+  font-size: 0.85em;
+  letter-spacing: 0;
+}
+
+.fs-codes {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 1rem;
+  margin: 0 0 0.6rem;
+}
+
+.fs-codes dt {
+  color: var(--lc-lilac);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.9rem;
+}
+
+.fs-codes dd {
+  margin: 0;
+  color: var(--text);
+}
+
+.fs-code {
+  display: inline-block;
+  min-width: 2.2em;
+  padding: 0 0.4em;
+  margin-right: 0.3rem;
+  border-radius: 999px;
+  background: var(--lc-slate);
+  color: var(--lc-peach);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.fs-badge {
+  display: inline-block;
+  margin-left: 0.3rem;
+  padding: 0 0.6rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #000;
+  background: var(--lc-slate);
+}
+
+.fs-badge[data-cat="ok"] {
+  background: var(--status-good);
+}
+.fs-badge[data-cat="service"] {
+  background: var(--status-critical);
+}
+.fs-badge[data-cat="key-cycle"] {
+  background: var(--status-warning);
+}
+.fs-badge[data-cat="other"] {
+  background: var(--lc-tan);
+}
+
+.fs-hint {
+  margin: 0 0 0.7rem;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.fs-reasons {
+  margin: 0 0 0.6rem;
+  padding-left: 1.1rem;
+  color: var(--status-critical);
+}
+
+.fs-reasons li.empty {
+  list-style: none;
+  margin-left: -1.1rem;
+}
+
+.fs-reset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.fs-reset-btn {
+  background: var(--lc-orange);
+  font-size: 1.05rem;
+  padding: 0.4rem 1.4rem;
+}
+
+.fs-reset-btn:disabled {
+  background: var(--lc-slate);
+  color: #8a93a6;
+  cursor: default;
+  filter: none;
+}
+
+/* Armed: waiting for the confirming second press. */
+/* Armed is a pending action, not a fault: white, outlined in orange. */
+.fs-reset-btn.armed {
+  background: #ffffff;
+  box-shadow: 0 0 0 3px var(--lc-orange);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.fs-gate {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.fs-gate:empty {
+  display: none;
+}
+
+.fs-log {
+  margin: 0.2rem 0 0;
+  padding: 0.4rem 0.6rem;
+  list-style: none;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  letter-spacing: 0;
+  background: var(--panel);
+  border-left: 4px solid var(--lc-tan);
+  align-self: stretch;
+}
+
+.fs-log[hidden] {
+  display: none;
+}
+
+.fs-log li[data-tone="ok"] {
+  color: var(--status-good);
+}
+
+.fs-log li[data-tone="ok"]::before {
+  content: "✓ ";
+}
+
+.fs-log li[data-tone="error"] {
+  color: var(--status-critical);
+}
+
+.fs-log li[data-tone="error"]::before {
+  content: "✗ ";
+}
+
+.fs-log li[data-tone="info"] {
+  color: var(--lc-peach);
+}
+
+/* ===================================================================
+ * Narrow screens: the elbows give way to a top bar and a horizontal rail
+ * =================================================================== */
+
+@media (max-width: 900px) {
+  :root {
+    --rail: 120px;
+  }
+  .panes {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(24rem, 1fr);
+  }
+  .alerts {
+    max-height: 16rem;
+  }
+  .title-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .lcars {
+    height: auto;
+    padding: 8px 16px;
+  }
+  .elbow {
+    flex-basis: 48px;
+  }
+  .elbow::after {
+    width: 24px;
+  }
+  .frame-body {
+    flex-direction: column;
+  }
+  .rail {
+    flex: none;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .rail-btn {
+    min-height: 40px;
+    flex: 1 1 6rem;
+  }
+  /* Views get their own full-width row under the actions. */
+  .rail-tabs {
+    flex: 1 1 100%;
+    flex-direction: row;
+  }
+  .rail-tabs .rail-btn {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .rail-gap,
+  .rail-fill {
+    display: none;
+  }
+  .screen {
+    padding-left: 0;
+  }
+  .title {
+    font-size: 1.6rem;
+  }
+  .playback {
+    flex-wrap: wrap;
+  }
+  .status,
+  .stats {
+    max-width: 100%;
+  }
+  .bar-short {
+    flex-basis: 16px;
+  }
+}

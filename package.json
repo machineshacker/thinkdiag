@@ -1,0 +1,27 @@
+{
+  "name": "think-diag-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Browser diagnostic tool for the Think City EV over Web Serial",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "gen": "../.venv/bin/python tools/export_dbc.py && ../.venv/bin/python tools/export_golden.py && ../.venv/bin/python tools/export_bms_codes.py"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/w3c-web-serial": "^1.0.9",
+    "happy-dom": "^21.0.4",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.1.0"
+  },
+  "dependencies": {
+    "@fontsource/antonio": "^5.3.0"
+  }
+}
