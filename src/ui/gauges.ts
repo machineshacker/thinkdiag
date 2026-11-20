@@ -89,7 +89,11 @@ interface Card {
   lastKey: string;
 }
 
-export type GaugeInput = (cfg: GaugeConfig) => { raw: number | null; ageS: number | null };
+export type GaugeInput = (cfg: GaugeConfig) => {
+  raw: number | null;
+  ageS: number | null;
+  secondary?: string;
+};
 
 export class GaugeGrid {
   private cards: Card[];
@@ -121,10 +125,10 @@ export class GaugeGrid {
 
   update(input: GaugeInput): GaugeModel[] {
     return this.cards.map((card) => {
-      const { raw, ageS } = input(card.cfg);
-      const m = gaugeModel(card.cfg, raw, ageS);
+      const { raw, ageS, secondary } = input(card.cfg);
+      const m = gaugeModel(card.cfg, raw, ageS, secondary);
       const status = statusText(m);
-      const key = `${m.value}|${m.level}|${m.stale}|${m.stale ? Math.floor(m.ageS ?? 0) : ""}`;
+      const key = `${m.value}|${m.secondary}|${m.level}|${m.stale}|${m.stale ? Math.floor(m.ageS ?? 0) : ""}`;
       if (key === card.lastKey) return m;
       card.lastKey = key;
 

@@ -12,7 +12,7 @@ import { TracePlayer } from "./state/player";
 import { SignalStore, type SignalAlert } from "./state/store";
 import { HISTORY_FAULT_SOURCES, storedLabel } from "./can/stored";
 import { HistoryRecorder } from "./charts/recorder";
-import { CHART_FRAME_IDS, PERFORMANCE_GAUGES } from "./dashboard/config";
+import { CHART_FRAME_IDS, gaugeRaw, PERFORMANCE_GAUGES } from "./dashboard/config";
 import { ChartView } from "./ui/charts";
 import { GaugeGrid } from "./ui/gauges";
 import { MessageFilter, type LabelMode } from "./ui/messageFilter";
@@ -400,9 +400,9 @@ function frameAge(lastMs: number): number {
 function renderGauges(): void {
   gauges.update((cfg) => {
     const msg = store.messages.get(cfg.frameId);
-    const v = msg?.decoded?.signals[cfg.signal];
-    if (!msg || typeof v !== "number") return { raw: null, ageS: null };
-    return { raw: v, ageS: frameAge(msg.lastMs) };
+    const { raw, secondary } = gaugeRaw(cfg, msg?.decoded?.signals);
+    if (!msg || raw === null) return { raw: null, ageS: null };
+    return { raw, ageS: frameAge(msg.lastMs), secondary };
   });
 }
 

@@ -4,7 +4,7 @@
  * gauge model that turns a raw signal into what a gauge should show.
  */
 
-import type { Dbc } from "../can/dbc";
+import type { Dbc, SignalValue } from "../can/dbc";
 
 export type ZoneLevel = "warn" | "crit";
 /** [lo, hi, level]; null bounds are open-ended. Matches the TUI's tuples. */
@@ -14,19 +14,33 @@ export interface GaugeConfig {
   label: string;
   frameId: number;
   signal: string;
-  /** vmin > vmax gives a reversed scale (DOD). */
+  /** vmin > vmax gives a reversed scale. */
   vmin: number;
   vmax: number;
   unit: string;
   /** Decimal places for the readout (the TUI's fmt ".1f" → 1). */
   decimals: number;
   zones?: Zone[];
-  /** "reserve": 0–100% power reserve computed from sys_current. */
-  kind?: "reserve";
+  /**
+   * "reserve": power reserve % computed from sys_current; charging/regen
+   *   (negative current) reads above 100%, up to vmax.
+   * "soc": state of charge, 100 − depth of discharge (sys_dod).
+   */
+  kind?: "reserve" | "soc";
   rawUnit?: string;
+  /**
+   * Show signal × multiplyBy.signal × multiplyBy.scale instead of the raw
+   * signal (both from frameId). Charge Power: nominal W × available % / 100.
+   */
+  multiplyBy?: { signal: string; scale: number };
+  /** Extra signals (from frameId) listed under the readout, e.g. "IN 28 °C · OUT 29 °C". */
+  details?: { label: string; signal: string }[];
 }
 
-/** 100% reserve at 0 A drawn, 0% at this many amps drawn. */
+/**
+ * 100% reserve at 0 A drawn, 0% at this many amps drawn. Charging current
+ * (negative) extends the same line above 100%: −14.7 A → 120%.
+ */
 export const POWER_RESERVE_MAX_AMPS = 73.5;
 
 /** A gauge greys out when its frame hasn't been seen for this long. */
@@ -35,6 +49,45 @@ export const GAUGE_STALE_AFTER_S = 2.5;
 // NOTE: zone thresholds are the TUI's conservative placeholders, not
 // values from Think service docs.
 export const PERFORMANCE_GAUGES: GaugeConfig[] = [
+  {
+    label: "State of Charge",
+    frameId: 0x301,
+    signal: "sys_dod",
+    kind: "soc",
+    vmin: 0,
+    vmax: 100,
+    unit: "%",
+    decimals: 0,
+    // Same thresholds as the TUI's DOD gauge (warn 80–90 %, crit ≥ 90 % DOD).
+    zones: [
+      [null, 10, "crit"],
+      [10, 20, "warn"],
+    ],
+  },
+  {
+    label: "Vehicle speed",
+    frameId: 0x263,
+    signal: "VehicleSpeed",
+    vmin: 0,
+    vmax: 140,
+    unit: "kph",
+    decimals: 0,
+  },
+  {
+    label: "Power reserve",
+    frameId: 0x301,
+    signal: "sys_current",
+    vmin: 0,
+    vmax: 120,
+    unit: "%",
+    kind: "reserve",
+    rawUnit: "A",
+    decimals: 0,
+    zones: [
+      [null, 10, "crit"],
+      [10, 25, "warn"],
+    ],
+  },
   {
     label: "Pack voltage",
     frameId: 0x301,
@@ -50,22 +103,21 @@ export const PERFORMANCE_GAUGES: GaugeConfig[] = [
     ],
   },
   {
-    label: "Power reserve",
-    frameId: 0x301,
-    signal: "sys_current",
-    vmin: 0,
-    vmax: 100,
-    unit: "%",
-    kind: "reserve",
-    rawUnit: "A",
-    decimals: 0,
+    label: "LVDC",
+    frameId: 0x263,
+    signal: "SLI_Voltage",
+    vmin: 10,
+    vmax: 15,
+    unit: "V",
+    decimals: 1,
     zones: [
-      [null, 10, "crit"],
-      [10, 25, "warn"],
+      [null, 11.5, "crit"],
+      [11.5, 12.2, "warn"],
+      [14.3, null, "warn"],
     ],
   },
   {
-    label: "Ambient temp",
+    label: "PCU Temp",
     frameId: 0x263,
     signal: "SLI_AmbientTemperature",
     vmin: -10,
@@ -78,7 +130,7 @@ export const PERFORMANCE_GAUGES: GaugeConfig[] = [
     ],
   },
   {
-    label: "Pack temp",
+    label: "Battery temp",
     frameId: 0x301,
     signal: "sys_tempMean",
     vmin: -10,
@@ -92,28 +144,60 @@ export const PERFORMANCE_GAUGES: GaugeConfig[] = [
     ],
   },
   {
-    label: "Depth of discharge",
-    frameId: 0x301,
-    signal: "sys_dod",
-    vmin: 100,
-    vmax: 0,
-    unit: "%",
+    label: "Charger Temp",
+    frameId: 0x354,
+    signal: "ChargerOutTemperature",
+    details: [
+      { label: "IN", signal: "ChargerInTemperature" },
+      { label: "OUT", signal: "ChargerOutTemperature" },
+    ],
+    vmin: -10,
+    vmax: 90,
+    unit: "°C",
     decimals: 0,
     zones: [
-      [80, 90, "warn"],
-      [90, null, "crit"],
+      [70, 80, "warn"],
+      [80, null, "crit"],
     ],
   },
   {
-    label: "Vehicle speed",
-    frameId: 0x263,
-    signal: "VehicleSpeed",
+    label: "Charge Power",
+    frameId: 0x354,
+    signal: "ChargerNominalPower",
+    multiplyBy: { signal: "ChargerAvailablePowerPercentage", scale: 0.01 },
     vmin: 0,
-    vmax: 140,
-    unit: "kph",
+    vmax: 3500,
+    unit: "W",
     decimals: 0,
   },
 ];
+
+/**
+ * The number a gauge reads from a decoded frame, or null if the signal
+ * (or its multiplier) is missing or non-numeric. Multiplied gauges also get
+ * a secondary readout of the inputs, e.g. "45% of 3060 W"; gauges with
+ * details list those signals instead, e.g. "IN 28 °C · OUT 29 °C".
+ */
+export function gaugeRaw(
+  cfg: GaugeConfig,
+  signals: Record<string, SignalValue> | undefined,
+): { raw: number | null; secondary?: string } {
+  const v = signals?.[cfg.signal];
+  if (typeof v !== "number") return { raw: null };
+  if (cfg.details) {
+    const secondary = cfg.details
+      .map(({ label, signal }) => {
+        const d = signals?.[signal];
+        return `${label} ${typeof d === "number" ? `${d.toFixed(cfg.decimals)} ${cfg.unit}` : "–"}`;
+      })
+      .join(" · ");
+    return { raw: v, secondary };
+  }
+  if (!cfg.multiplyBy) return { raw: v };
+  const m = signals?.[cfg.multiplyBy.signal];
+  if (typeof m !== "number") return { raw: null };
+  return { raw: v * m * cfg.multiplyBy.scale, secondary: `${m}% of ${v} W` };
+}
 
 /** Port of gauge_zone_level: "crit" wins over "warn". */
 export function gaugeZoneLevel(value: number | null, zones?: Zone[]): ZoneLevel | null {
@@ -152,13 +236,15 @@ export function gaugeModel(
   config: GaugeConfig,
   raw: number | null,
   ageS: number | null,
+  secondaryIn = "",
 ): GaugeModel {
   let value = raw;
-  let secondary = "";
+  let secondary = secondaryIn;
   if (config.kind === "reserve" && raw !== null) {
-    const drawn = Math.max(0, raw);
-    value = Math.max(0, Math.min(100, 100 * (1 - drawn / POWER_RESERVE_MAX_AMPS)));
+    value = Math.max(0, Math.min(config.vmax, 100 * (1 - raw / POWER_RESERVE_MAX_AMPS)));
     secondary = `${raw.toFixed(1)} ${config.rawUnit ?? ""}`.trim();
+  } else if (config.kind === "soc" && raw !== null) {
+    value = Math.max(0, Math.min(100, 100 - raw));
   }
 
   let frac: number | null = null;
@@ -203,8 +289,16 @@ export const CHART_GROUPS: ChartGroup[] = [
   {
     id: "performance",
     label: "Performance",
-    frameIds: [0x301, 0x263],
-    signals: PERFORMANCE_GAUGES.map((g) => [g.frameId, g.signal]),
+    frameIds: [0x301, 0x263, 0x354],
+    // Gauge signals in gauge order; multiplied gauges contribute both inputs.
+    signals: PERFORMANCE_GAUGES.flatMap((g): [number, string][] =>
+      g.multiplyBy
+        ? [
+            [g.frameId, g.signal],
+            [g.frameId, g.multiplyBy.signal],
+          ]
+        : [[g.frameId, g.signal]],
+    ),
     defaults: ["sys_voltage", "sys_current"],
   },
   {

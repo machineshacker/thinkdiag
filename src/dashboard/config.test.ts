@@ -5,6 +5,7 @@ import {
   CHART_GROUPS,
   GAUGE_STALE_AFTER_S,
   gaugeModel,
+  gaugeRaw,
   gaugeZoneLevel,
   graphableSignals,
   PERFORMANCE_GAUGES,
@@ -43,7 +44,43 @@ describe("gauge config", () => {
   it("points every gauge at a real DBC signal", () => {
     for (const g of PERFORMANCE_GAUGES) {
       expect(dbc.signal(g.frameId, g.signal), g.signal).toBeDefined();
+      if (g.multiplyBy) {
+        expect(dbc.signal(g.frameId, g.multiplyBy.signal), g.multiplyBy.signal).toBeDefined();
+      }
     }
+  });
+});
+
+describe("gaugeRaw", () => {
+  it("reads the signal as-is for plain gauges", () => {
+    expect(gaugeRaw(gauge("SLI_Voltage"), { SLI_Voltage: 13.8 })).toEqual({ raw: 13.8 });
+    expect(gaugeRaw(gauge("SLI_Voltage"), {})).toEqual({ raw: null });
+    expect(gaugeRaw(gauge("SLI_Voltage"), undefined)).toEqual({ raw: null });
+  });
+
+  it("Charge Power is nominal power × available percentage", () => {
+    const g = gauge("ChargerNominalPower");
+    expect(g.label).toBe("Charge Power");
+    const r = gaugeRaw(g, { ChargerNominalPower: 3060, ChargerAvailablePowerPercentage: 45 });
+    expect(r.raw).toBeCloseTo(1377);
+    expect(r.secondary).toBe("45% of 3060 W");
+    expect(gaugeRaw(g, { ChargerNominalPower: 3060 }).raw).toBeNull();
+  });
+
+  it("Charger Temp lists charger in and out temperatures under the readout", () => {
+    const g = gauge("ChargerOutTemperature");
+    expect(gaugeRaw(g, { ChargerOutTemperature: 29 }).secondary).toBe("IN – · OUT 29 °C");
+  });
+
+  it("decodes Charge Power and Charger Temp from a real 0x354 frame", () => {
+    const data = Uint8Array.from([0x01, 0x23, 0x1d, 0x00, 0x6a, 0x0b, 0xf4, 0x5a]);
+    const signals = dbc.decode(0x354, data)!.signals;
+    expect(signals.ChargerOutTemperature).toBe(29);
+    expect(gaugeRaw(gauge("ChargerOutTemperature"), signals)).toEqual({
+      raw: 29,
+      secondary: "IN 35 °C · OUT 29 °C",
+    });
+    expect(gaugeRaw(gauge("ChargerNominalPower"), signals).raw).toBeCloseTo(3060 * 0.45);
   });
 });
 
@@ -56,16 +93,25 @@ describe("gaugeModel", () => {
     expect(gaugeModel(g, 36.75, 0).secondary).toBe("36.8 A");
   });
 
-  it("clamps regen/charging current to 100% reserve", () => {
-    expect(gaugeModel(gauge("sys_current"), -20, 0).value).toBe(100);
+  it("reads charging/regen current above 100%, capped at 120%", () => {
+    const g = gauge("sys_current");
+    expect(g.vmax).toBe(120);
+    expect(gaugeModel(g, -7.35, 0).value).toBeCloseTo(110);
+    expect(gaugeModel(g, -14.7, 0).value).toBeCloseTo(120);
+    expect(gaugeModel(g, -40, 0).value).toBe(120);
+    expect(gaugeModel(g, -40, 0).outOfRange).toBeNull();
+    expect(gaugeModel(g, 100, 0).value).toBe(0);
   });
 
-  it("reads a reversed scale (DOD) right to left", () => {
+  it("shows depth of discharge as state of charge (100 − DOD)", () => {
     const g = gauge("sys_dod");
+    expect(g.label).toBe("State of Charge");
+    expect(gaugeModel(g, 31, 0).value).toBe(69);
     expect(gaugeModel(g, 100, 0).frac).toBe(0);
     expect(gaugeModel(g, 0, 0).frac).toBe(1);
     expect(gaugeModel(g, 85, 0).level).toBe("warn");
     expect(gaugeModel(g, 95, 0).level).toBe("crit");
+    expect(gaugeModel(g, 50, 0).level).toBeNull();
   });
 
   it("flags out-of-range values as at least a warning and clamps the needle", () => {
@@ -92,10 +138,10 @@ describe("gaugeModel", () => {
 });
 
 describe("graphableSignals", () => {
-  it("performance is exactly the six gauge signals, in gauge order", () => {
+  it("performance is exactly the gauge signals (plus multipliers), in gauge order", () => {
     const perf = CHART_GROUPS.find((g) => g.id === "performance")!;
     expect(graphableSignals(dbc, perf).map((s) => s.signal)).toEqual(
-      PERFORMANCE_GAUGES.map((g) => g.signal),
+      PERFORMANCE_GAUGES.flatMap((g) => (g.multiplyBy ? [g.signal, g.multiplyBy.signal] : [g.signal])),
     );
   });
 

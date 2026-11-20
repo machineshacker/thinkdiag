@@ -58,10 +58,11 @@ has a label or symbol (▲, ✓, ✗).
   `Latched_Flt_*` (0x722), held until cleared. History, grouped by source:
   VCU stored short and open circuits (0x443/0x444) and BMS `History_Flt_*`
   (0x723). Both are configured in `src/can/stored.ts`.
-- **Gauges** — the TUI's six performance gauges (pack voltage, power
-  reserve, ambient and pack temp, DOD, speed) with the same zones, reversed
-  DOD scale, out-of-range and "no data" states. Status is spelled out in
-  text, not only colour.
+- **Gauges** — state of charge (100 − DOD), speed, power reserve (reads
+  up to 120% while charging), pack voltage, LVDC, PCU temp, battery temp,
+  charger temp (with charger in/out underneath) and charge power (nominal
+  W × available %), with warning/critical zones, out-of-range and
+  "no data" states. Status is spelled out in text, not only colour.
 - **Charts** — Performance and Charge/discharge groups, one panel per
   selected signal on a shared time axis (mean line over a min–max band),
   windows 30 s–6 h (plus "All" for traces), hover crosshair with values,

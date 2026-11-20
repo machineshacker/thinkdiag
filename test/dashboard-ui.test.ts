@@ -69,8 +69,10 @@ describe("dashboard UI", () => {
     const dbc = new Dbc(dbcJson as DbcJson);
     const last301 = parseTrc(trace).filter((f) => f.id === 0x301).at(-1)!;
     const volts = dbc.decode(0x301, last301.data)!.signals.sys_voltage as number;
-    const voltage = cards[0];
-    expect(voltage.querySelector(".gauge-label")!.textContent).toBe("Pack voltage");
+    expect(cards.map((c) => c.querySelector(".gauge-label")!.textContent)).toEqual(
+      PERFORMANCE_GAUGES.map((g) => g.label),
+    );
+    const voltage = cards.find((c) => c.querySelector(".gauge-label")!.textContent === "Pack voltage")!;
     expect(voltage.querySelector(".gauge-value")!.textContent).toBe(volts.toFixed(1));
     expect(voltage.getAttribute("aria-label")).toContain(`${volts.toFixed(1)} V`);
     // Needle moved off the hub.
@@ -92,10 +94,10 @@ describe("dashboard UI", () => {
     $("tab-charts").click();
     await settle();
     const panels = $("charts").querySelectorAll(".panel");
-    // Performance panels follow gauge order: voltage, then current.
+    // Performance panels follow gauge order: current (power reserve), then voltage.
     expect([...panels].map((p) => p.querySelector(".panel-title")!.textContent)).toEqual([
-      "sys_voltage",
       "sys_current",
+      "sys_voltage",
     ]);
     for (const p of panels) {
       expect(p.querySelector(".c-line")!.getAttribute("d")).toMatch(/^M/);
