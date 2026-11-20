@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "gen": "../.venv/bin/python tools/export_dbc.py && ../.venv/bin/python tools/export_golden.py && ../.venv/bin/python tools/export_bms_codes.py"
+    "gen": "../.venv/bin/python tools/export_dbc.py && ../.venv/bin/python tools/export_golden.py && ../.venv/bin/python tools/export_bms_codes.py",
+    "start": "node scripts/start.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

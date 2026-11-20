@@ -10,9 +10,18 @@ open `.trc` files but cannot connect an adapter.
 
 ## Run
 
+Quick start: install Node 22+ from https://nodejs.org, then run
+
+- macOS / Linux: `./start.sh`
+- Windows: double-click `start.cmd`
+
+It installs or repairs dependencies when needed, starts the dev server and
+opens the tool in your browser. Use Chrome or Edge (Web Serial).
+
+Manual commands:
+
 ```sh
-cd web
-npm install
+npm start          # same as start.sh / start.cmd
 npm run dev        # http://localhost:5173
 npm test           # vitest: parity with cantools, protocols, trc, player, UI smoke
 npm run build      # static site in web/dist/
