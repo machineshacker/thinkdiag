@@ -6,6 +6,7 @@ import {
   GAUGE_STALE_AFTER_S,
   gaugeModel,
   gaugeRaw,
+  gaugeZeroReason,
   gaugeZoneLevel,
   graphableSignals,
   PERFORMANCE_GAUGES,
@@ -101,6 +102,42 @@ describe("gaugeModel", () => {
     expect(gaugeModel(g, -40, 0).value).toBe(120);
     expect(gaugeModel(g, -40, 0).outOfRange).toBeNull();
     expect(gaugeModel(g, 100, 0).value).toBe(0);
+  });
+
+  it("locks power reserve to 0% on a BMS general error or a disabled vehicle", () => {
+    const g = gauge("sys_current");
+    const frames = new Map<number, Uint8Array>();
+    const reason = (cfg = g) => gaugeZeroReason(cfg, (id) => {
+      const d = frames.get(id);
+      return d && dbc.decode(id, d)!.signals;
+    });
+
+    // Healthy: no error, vehicle enabled (or waiting, as while charging).
+    frames.set(0x302, new Uint8Array(8));
+    frames.set(0x251, Uint8Array.from([0x40, 0, 0, 0, 0, 0, 0, 0]));
+    expect(dbc.decode(0x251, frames.get(0x251)!)!.signals.VehicleStatus).toBe("Enabled");
+    expect(reason()).toBeNull();
+    frames.set(0x251, new Uint8Array(8));
+    expect(dbc.decode(0x251, frames.get(0x251)!)!.signals.VehicleStatus).toBe("Wait");
+    expect(reason()).toBeNull();
+
+    frames.set(0x302, Uint8Array.from([0x01, 0, 0, 0, 0, 0, 0, 0]));
+    expect(dbc.decode(0x302, frames.get(0x302)!)!.signals.sys_errGeneral).toBe("General error active");
+    expect(reason()).toBe("BMS general error");
+
+    frames.set(0x251, Uint8Array.from([0x80, 0, 0, 0, 0, 0, 0, 0]));
+    expect(dbc.decode(0x251, frames.get(0x251)!)!.signals.VehicleStatus).toBe("Disabled");
+    expect(reason()).toBe("BMS general error · Vehicle disabled");
+    expect(reason(gauge("sys_voltage"))).toBeNull();
+
+    frames.clear();
+    expect(reason()).toBeNull();
+
+    const m = gaugeModel(g, 0.2, 0, "", "BMS general error");
+    expect(m.value).toBe(0);
+    expect(m.level).toBe("crit");
+    expect(m.secondary).toBe("BMS general error · 0.2 A");
+    expect(gaugeModel(g, null, 0, "", "Vehicle disabled").value).toBe(0);
   });
 
   it("shows depth of discharge as state of charge (100 − DOD)", () => {

@@ -10,6 +10,13 @@ export type ZoneLevel = "warn" | "crit";
 /** [lo, hi, level]; null bounds are open-ended. Matches the TUI's tuples. */
 export type Zone = [lo: number | null, hi: number | null, level: ZoneLevel];
 
+export interface ZeroCondition {
+  frameId: number;
+  signal: string;
+  pattern: RegExp;
+  reason: string;
+}
+
 export interface GaugeConfig {
   label: string;
   frameId: number;
@@ -35,6 +42,12 @@ export interface GaugeConfig {
   multiplyBy?: { signal: string; scale: number };
   /** Extra signals (from frameId) listed under the readout, e.g. "IN 28 °C · OUT 29 °C". */
   details?: { label: string; signal: string }[];
+  /**
+   * Force the gauge to 0 while any of these signals (from other frames)
+   * matches its `pattern` (decoded choice label), e.g. no power reserve
+   * while the BMS reports a general error.
+   */
+  zeroWhen?: ZeroCondition[];
 }
 
 /**
@@ -82,6 +95,12 @@ export const PERFORMANCE_GAUGES: GaugeConfig[] = [
     unit: "%",
     kind: "reserve",
     rawUnit: "A",
+    // A BMS general error or a disabled vehicle means no power is
+    // available, whatever sys_current says (it idles near 0 A → "100%").
+    zeroWhen: [
+      { frameId: 0x302, signal: "sys_errGeneral", pattern: /general error active/i, reason: "BMS general error" },
+      { frameId: 0x251, signal: "VehicleStatus", pattern: /^disabled$/i, reason: "Vehicle disabled" },
+    ],
     decimals: 0,
     zones: [
       [null, 10, "crit"],
@@ -199,6 +218,24 @@ export function gaugeRaw(
   return { raw: v * m * cfg.multiplyBy.scale, secondary: `${m}% of ${v} W` };
 }
 
+/**
+ * The reasons (joined) of every zeroWhen condition whose signal currently
+ * matches, or null if none do. `signalsOf` returns a frame's latest decoded
+ * signals.
+ */
+export function gaugeZeroReason(
+  cfg: GaugeConfig,
+  signalsOf: (frameId: number) => Record<string, SignalValue> | undefined,
+): string | null {
+  const reasons = (cfg.zeroWhen ?? [])
+    .filter(({ frameId, signal, pattern }) => {
+      const v = signalsOf(frameId)?.[signal];
+      return typeof v === "string" && pattern.test(v);
+    })
+    .map((c) => c.reason);
+  return reasons.length ? reasons.join(" · ") : null;
+}
+
 /** Port of gauge_zone_level: "crit" wins over "warn". */
 export function gaugeZoneLevel(value: number | null, zones?: Zone[]): ZoneLevel | null {
   if (value === null || !zones?.length) return null;
@@ -237,10 +274,14 @@ export function gaugeModel(
   raw: number | null,
   ageS: number | null,
   secondaryIn = "",
+  zeroReason: string | null = null,
 ): GaugeModel {
   let value = raw;
   let secondary = secondaryIn;
-  if (config.kind === "reserve" && raw !== null) {
+  if (zeroReason !== null) {
+    value = 0;
+    secondary = raw !== null && config.rawUnit ? `${zeroReason} · ${raw.toFixed(1)} ${config.rawUnit}` : zeroReason;
+  } else if (config.kind === "reserve" && raw !== null) {
     value = Math.max(0, Math.min(config.vmax, 100 * (1 - raw / POWER_RESERVE_MAX_AMPS)));
     secondary = `${raw.toFixed(1)} ${config.rawUnit ?? ""}`.trim();
   } else if (config.kind === "soc" && raw !== null) {

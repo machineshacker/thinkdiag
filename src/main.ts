@@ -12,7 +12,7 @@ import { TracePlayer } from "./state/player";
 import { SignalStore, type SignalAlert } from "./state/store";
 import { HISTORY_FAULT_SOURCES, storedLabel } from "./can/stored";
 import { HistoryRecorder } from "./charts/recorder";
-import { CHART_FRAME_IDS, gaugeRaw, PERFORMANCE_GAUGES } from "./dashboard/config";
+import { CHART_FRAME_IDS, gaugeRaw, gaugeZeroReason, PERFORMANCE_GAUGES } from "./dashboard/config";
 import { ChartView } from "./ui/charts";
 import { GaugeGrid } from "./ui/gauges";
 import { MessageFilter, type LabelMode } from "./ui/messageFilter";
@@ -401,6 +401,15 @@ function renderGauges(): void {
   gauges.update((cfg) => {
     const msg = store.messages.get(cfg.frameId);
     const { raw, secondary } = gaugeRaw(cfg, msg?.decoded?.signals);
+    const zeroReason = gaugeZeroReason(cfg, (id) => store.messages.get(id)?.decoded?.signals);
+    if (zeroReason !== null) {
+      const has = msg && raw !== null;
+      // Without the gauge's own frame, age it by the newest lockout frame.
+      const lastMs = has
+        ? msg.lastMs
+        : Math.max(...cfg.zeroWhen!.map((c) => store.messages.get(c.frameId)?.lastMs ?? -Infinity));
+      return { raw: has ? raw : null, ageS: frameAge(lastMs), zeroReason };
+    }
     if (!msg || raw === null) return { raw: null, ageS: null };
     return { raw, ageS: frameAge(msg.lastMs), secondary };
   });

@@ -93,6 +93,8 @@ export type GaugeInput = (cfg: GaugeConfig) => {
   raw: number | null;
   ageS: number | null;
   secondary?: string;
+  /** Forces the gauge to 0 with this reason (see GaugeConfig.zeroWhen). */
+  zeroReason?: string | null;
 };
 
 export class GaugeGrid {
@@ -125,8 +127,8 @@ export class GaugeGrid {
 
   update(input: GaugeInput): GaugeModel[] {
     return this.cards.map((card) => {
-      const { raw, ageS, secondary } = input(card.cfg);
-      const m = gaugeModel(card.cfg, raw, ageS, secondary);
+      const { raw, ageS, secondary, zeroReason } = input(card.cfg);
+      const m = gaugeModel(card.cfg, raw, ageS, secondary, zeroReason ?? null);
       const status = statusText(m);
       const key = `${m.value}|${m.secondary}|${m.level}|${m.stale}|${m.stale ? Math.floor(m.ageS ?? 0) : ""}`;
       if (key === card.lastKey) return m;
