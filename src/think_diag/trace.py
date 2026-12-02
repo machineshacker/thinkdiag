@@ -17,8 +17,8 @@ from think_diag.can import (
     parse_trc_line,
 )
 
-# Repo-relative folder holding the sample traces (doc/trc).
-REPO_TRACE_DIR = Path(__file__).resolve().parents[2] / "doc" / "trc"
+# Repo-relative folder holding the sample traces (trc/).
+REPO_TRACE_DIR = Path(__file__).resolve().parents[2] / "trc"
 
 # Bytes read from each end of a file when summarising it.
 _SUMMARY_CHUNK = 16 * 1024
@@ -84,8 +84,8 @@ def summarize_trace(path: str | Path) -> TraceSummary:
 
 
 def default_trace_dirs(extra: list[Path] | None = None) -> list[Path]:
-    """Folders the trace picker searches: cwd, ./doc/trc and the repo samples."""
-    dirs = list(extra or []) + [Path.cwd(), Path.cwd() / "doc" / "trc", REPO_TRACE_DIR]
+    """Folders the trace picker searches: cwd, ./trc and the repo samples."""
+    dirs = list(extra or []) + [Path.cwd(), Path.cwd() / "trc", REPO_TRACE_DIR]
     seen: set[Path] = set()
     out: list[Path] = []
     for d in dirs:

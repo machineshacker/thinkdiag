@@ -27,8 +27,8 @@ from think_diag.can import (
     parse_trc_file,
     send_can_frame,
 )
-# Use a real trace file from doc/trc for integration tests
-TRC_DIR = Path(__file__).resolve().parent.parent / "doc" / "trc"
+# Use a real trace file from trc/ for integration tests
+TRC_DIR = Path(__file__).resolve().parent.parent / "trc"
 SAMPLE_TRC = TRC_DIR / "Start_attempt_06112023.trc"
 
 

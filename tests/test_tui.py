@@ -35,7 +35,7 @@ def _strip_markup(s: str) -> str:
     import re
     return re.sub(r"\[/?[^\]]*\]", "", s)
 
-SAMPLE_TRC = Path(__file__).resolve().parent.parent / "doc" / "trc" / "Start_attempt_06112023.trc"
+SAMPLE_TRC = Path(__file__).resolve().parent.parent / "trc" / "Start_attempt_06112023.trc"
 
 
 class TestTuiConstants:

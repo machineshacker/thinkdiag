@@ -35,7 +35,7 @@ CDCM_DIR = ROOT / "cdcm"
 needs_firmware = pytest.mark.skipif(
     not (CDCM_DIR / "cdcm.hex").exists(), reason="cdcm/ firmware and emulator not found"
 )
-FAULT_TRC = ROOT / "doc" / "trc" / "start_failure.trc"
+FAULT_TRC = ROOT / "trc" / "start_failure.trc"
 
 
 def _strip_markup(s: str) -> str:

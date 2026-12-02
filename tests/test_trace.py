@@ -17,7 +17,7 @@ from think_diag.trace import (
     summarize_trace,
 )
 
-TRC_DIR = Path(__file__).resolve().parent.parent / "doc" / "trc"
+TRC_DIR = Path(__file__).resolve().parent.parent / "trc"
 SAMPLE_TRC = TRC_DIR / "Start_attempt_06112023.trc"
 FAULT_TRC = TRC_DIR / "start_failure.trc"
 
