@@ -403,20 +403,26 @@ class BinarySerialBus:
 
     def __init__(self, port: str, tty_baudrate: int = 2_000_000):
         import serial as _serial
-        self._ser = _serial.Serial(port, baudrate=tty_baudrate, timeout=0.5)
+        self._ser = _serial.Serial(port, baudrate=tty_baudrate, timeout=0.05)
         self._buf = bytearray()
 
     def recv(self, timeout: float = 2.0) -> BinaryCANFrame | None:
-        import time
+        """Return the next frame, or None if none arrives within ``timeout``.
+
+        Frames already buffered are returned without touching the port, and
+        reads take only what is waiting, so a busy bus never builds a backlog.
+        """
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            chunk = self._ser.read(512)
-            if chunk:
-                self._buf += chunk
+        while True:
             frame = self._parse_next()
             if frame is not None:
                 return frame
-        return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            chunk = self._ser.read(max(1, self._ser.in_waiting))
+            if chunk:
+                self._buf += chunk
 
     def _parse_next(self) -> BinaryCANFrame | None:
         buf = self._buf
@@ -499,31 +505,66 @@ def send_can_frame(
         bus.send(msg)
 
 
-def detect_bus_protocol(port: str, tty_baudrate: int) -> str:
-    """Sniff the serial port and return 'binary' or 'slcan'.
+# Serial rates to try when the requested one shows no binary frames.  The
+# macOS CH340 driver does not hit 2 Mbaud exactly: on some Macs a USB-CAN
+# analyzer that streams at "2 Mbaud" only reads cleanly when 4 Mbaud is
+# requested, so both are probed.
+BINARY_BAUD_CANDIDATES = (2_000_000, 4_000_000, 1_000_000, 115_200)
 
-    Opens the port at the given baud rate, reads up to 128 bytes for 1 second,
-    and looks for the AA…55 binary frame pattern.
-    """
+
+def count_binary_frames(sample: bytes) -> int:
+    """Count well-formed AA [0xC0|DLC] ID ID DATA 55 frames in ``sample``."""
+    count = 0
+    i = sample.find(0xAA)
+    while 0 <= i < len(sample) - 4:
+        info = sample[i + 1]
+        dlc = info & 0x0F
+        end = i + 4 + dlc
+        if info & 0xC0 == 0xC0 and dlc <= 8 and end < len(sample) and sample[end] == 0x55:
+            count += 1
+            i = sample.find(0xAA, end + 1)
+        else:
+            i = sample.find(0xAA, i + 1)
+    return count
+
+
+def _sniff(port: str, tty_baudrate: int, duration: float = 0.5) -> bytes:
     import serial as _serial
     try:
-        ser = _serial.Serial(port, baudrate=tty_baudrate, timeout=1.0)
-    except _serial.SerialException:
-        return "slcan"
+        ser = _serial.Serial(port, baudrate=tty_baudrate, timeout=0.1)
+    except (_serial.SerialException, ValueError, OSError):
+        return b""
     with ser:
-        sample = ser.read(128)
-    if len(sample) < 4:
-        return "slcan"
-    # Binary protocol: 0xAA start + 0x55 end bytes appear in multiples
-    if sample.count(0xAA) >= 2 and 0x55 in sample:
-        return "binary"
-    return "slcan"
+        ser.reset_input_buffer()
+        sample = bytearray()
+        deadline = time.monotonic() + duration
+        while time.monotonic() < deadline and len(sample) < 1024:
+            sample += ser.read(max(1, ser.in_waiting))
+    return bytes(sample)
+
+
+def detect_bus_protocol(port: str, tty_baudrate: int) -> tuple[str, int]:
+    """Sniff the serial port and return ``(protocol, baud)``.
+
+    Binary USB-CAN analyzers stream frames unprompted, so the port is read at
+    the requested baud and then at the other BINARY_BAUD_CANDIDATES until
+    AA…55 frames show up.  A silent port (an SLCAN adapter waits to be opened,
+    or the car is off) is taken as SLCAN at the requested baud.
+    """
+    bauds = [tty_baudrate, *(b for b in BINARY_BAUD_CANDIDATES if b != tty_baudrate)]
+    for baud in bauds:
+        sample = _sniff(port, baud)
+        if count_binary_frames(sample) >= 3:
+            return "binary", baud
+        if baud == tty_baudrate and not sample:
+            break  # nothing on the line at all: no point trying other rates
+    return "slcan", tty_baudrate
 
 
 def open_bus(port: str, tty_baudrate: int = 2_000_000, protocol: str = "auto") -> "BinarySerialBus | can.BusABC":
     """Open the appropriate bus object based on detected or specified protocol."""
     if protocol == "auto":
-        protocol = detect_bus_protocol(port, tty_baudrate)
+        protocol, tty_baudrate = detect_bus_protocol(port, tty_baudrate)
     if protocol == "binary":
         return BinarySerialBus(port, tty_baudrate)
     return create_can_bus(port, tty_baudrate)

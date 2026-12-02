@@ -11,6 +11,8 @@ from think_diag.can import (
     BMS_RESET_DATA,
     BMS_RESET_ID,
     BinarySerialBus,
+    count_binary_frames,
+    detect_bus_protocol,
     CANABLE_USB_PID,
     CANABLE_USB_PID_CLONES,
     CANABLE_USB_VID,
@@ -217,3 +219,62 @@ class TestBmsResetConstants:
         msg = mock_bus.send.call_args[0][0]
         assert msg.arbitration_id == 0x61E
         assert msg.data == BMS_RESET_DATA
+
+
+def _binary_frame(can_id: int, data: bytes) -> bytes:
+    return bytes([0xAA, 0xC0 | len(data), can_id & 0xFF, can_id >> 8, *data, 0x55])
+
+
+class TestBinaryProtocolDetection:
+    STREAM = b"".join(_binary_frame(0x300 + i, bytes(8)) for i in range(5))
+
+    def test_counts_frames(self):
+        assert count_binary_frames(self.STREAM) == 5
+
+    def test_garbage_has_no_frames(self):
+        # Wrong-baud noise: plenty of 0xAA/0x55 bytes but no valid framing.
+        assert count_binary_frames(bytes([0xAA, 0x12, 0x55, 0xAA, 0x55] * 20)) == 0
+
+    def test_requested_baud_used_when_it_works(self):
+        with patch("think_diag.can._sniff", return_value=self.STREAM) as sniff:
+            assert detect_bus_protocol("/dev/x", 2_000_000) == ("binary", 2_000_000)
+        sniff.assert_called_once()
+
+    def test_falls_back_to_other_baud(self):
+        """macOS CH340 case: 2 Mbaud reads garbage, 4 Mbaud reads frames."""
+        def sniff(port, baud):
+            return self.STREAM if baud == 4_000_000 else bytes([0xB8, 0x0A] * 50)
+        with patch("think_diag.can._sniff", side_effect=sniff):
+            assert detect_bus_protocol("/dev/x", 2_000_000) == ("binary", 4_000_000)
+
+    def test_silent_port_is_slcan(self):
+        with patch("think_diag.can._sniff", return_value=b"") as sniff:
+            assert detect_bus_protocol("/dev/x", 2_000_000) == ("slcan", 2_000_000)
+        sniff.assert_called_once()
+
+
+class TestBinarySerialBusRecv:
+    def _bus(self, chunks):
+        ser = MagicMock()
+        ser.in_waiting = 0
+        pending = list(chunks)
+        ser.read.side_effect = lambda n: pending.pop(0) if pending else b""
+        with patch("serial.Serial", return_value=ser):
+            return BinarySerialBus("/dev/null"), ser
+
+    def test_returns_all_buffered_frames_without_reading_again(self):
+        stream = b"".join(_binary_frame(0x100 + i, bytes([i] * 8)) for i in range(4))
+        bus, ser = self._bus([stream])
+        ids = [bus.recv(timeout=0.1).arbitration_id for _ in range(4)]
+        assert ids == [0x100, 0x101, 0x102, 0x103]
+        assert ser.read.call_count == 1
+
+    def test_frame_split_across_reads(self):
+        frame = _binary_frame(0x251, bytes(range(8)))
+        bus, _ = self._bus([frame[:5], frame[5:]])
+        got = bus.recv(timeout=0.5)
+        assert got.arbitration_id == 0x251 and got.data == bytes(range(8))
+
+    def test_timeout_returns_none(self):
+        bus, _ = self._bus([])
+        assert bus.recv(timeout=0.05) is None
