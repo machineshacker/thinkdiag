@@ -9,7 +9,7 @@ import { SignalStore } from "./store";
 
 const dbc = new Dbc(dbcJson as DbcJson);
 const frames = parseTrc(
-  readFileSync(join(__dirname, "../../../doc/trc/start_failure.trc"), "utf8"),
+  readFileSync(join(__dirname, "../../trc/start_failure.trc"), "utf8"),
 );
 
 describe("SignalStore", () => {

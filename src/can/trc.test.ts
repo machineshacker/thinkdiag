@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseTrc, parseTrcLine, TrcRecorder } from "./trc";
 
-const TRC_DIR = join(__dirname, "../../../doc/trc");
+const TRC_DIR = join(__dirname, "../../trc");
 
 describe("parseTrcLine", () => {
   it("parses a data line", () => {

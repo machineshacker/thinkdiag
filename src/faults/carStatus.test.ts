@@ -12,7 +12,7 @@ const dbc = new Dbc(dbcJson as DbcJson);
 /** Latest frame per ID at the end of a trace. */
 function endOfTrace(name: string): (id: number) => Uint8Array | undefined {
   const latest = new Map<number, Uint8Array>();
-  for (const f of parseTrc(readFileSync(join(__dirname, "../../../doc/trc", name), "utf8"))) {
+  for (const f of parseTrc(readFileSync(join(__dirname, "../../trc", name), "utf8"))) {
     latest.set(f.id, f.data);
   }
   return (id) => latest.get(id);

@@ -164,20 +164,47 @@ export function parseSlcanLine(line: string): CanFrame | null {
   return { id, data };
 }
 
+/** Count well-formed AA [0xC0|DLC] ID ID DATA 55 frames in `sample`. */
+export function countBinaryFrames(sample: Uint8Array): number {
+  let count = 0;
+  let i = sample.indexOf(START);
+  while (i >= 0 && i < sample.length - 4) {
+    const info = sample[i + 1];
+    const dlc = info & 0x0f;
+    const end = i + 4 + dlc;
+    if ((info & 0xc0) === 0xc0 && dlc <= 8 && end < sample.length && sample[end] === END) {
+      count++;
+      i = sample.indexOf(START, end + 1);
+    } else {
+      i = sample.indexOf(START, i + 1);
+    }
+  }
+  return count;
+}
+
+/** Binary frames a sniffed sample must hold before it counts as binary. */
+export const MIN_BINARY_FRAMES = 3;
+
 /**
  * Port of detect_bus_protocol: the binary adapter streams AA…55 frames
- * unprompted, so a sample with repeated 0xAA and a 0x55 means binary.
+ * unprompted, so a sample holding several well-formed frames means binary.
+ * Stray 0xAA/0x55 bytes, as a wrong serial rate produces, do not count.
  * Anything else (including silence) is treated as SLCAN.
  */
 export function detectProtocol(sample: Uint8Array): ProtocolName {
-  if (sample.length < 4) return "slcan";
-  let aa = 0;
-  let has55 = false;
-  for (const b of sample) {
-    if (b === START) aa++;
-    if (b === END) has55 = true;
-  }
-  return aa >= 2 && has55 ? "binary" : "slcan";
+  return countBinaryFrames(sample) >= MIN_BINARY_FRAMES ? "binary" : "slcan";
+}
+
+/**
+ * Serial rates to try when the requested one shows no binary frames. The
+ * macOS CH340 driver does not hit 2 Mbaud exactly: a USB-CAN analyzer that
+ * streams at "2 Mbaud" only reads cleanly when 4 Mbaud is requested.
+ */
+export const BINARY_BAUD_CANDIDATES = [2_000_000, 4_000_000, 1_000_000, 115_200];
+
+/** The requested rate first, then the other candidates. */
+export function baudProbeOrder(requested: number): number[] {
+  return [requested, ...BINARY_BAUD_CANDIDATES.filter((b) => b !== requested)];
 }
 
 export function createCodec(name: ProtocolName, bitrate = 500_000): FrameCodec {

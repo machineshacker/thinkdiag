@@ -114,7 +114,7 @@ describe("HistoryRecorder", () => {
 
   it("loads every chart sample from a trace on the trace clock", () => {
     const frames = parseTrc(
-      readFileSync(join(__dirname, "../../../drivecycle1.trc"), "utf8"),
+      readFileSync(join(__dirname, "../../trc/drivecycle1.trc"), "utf8"),
     );
     const r = new HistoryRecorder(CHART_FRAME_IDS);
     r.loadTrace(frames, dbc);

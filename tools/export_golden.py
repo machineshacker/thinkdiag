@@ -16,8 +16,7 @@ from pathlib import Path
 from think_diag.can import decode_message, load_dbc, parse_trc_file
 
 WEB_DIR = Path(__file__).resolve().parent.parent
-REPO = WEB_DIR.parent
-TRC_DIR = REPO / "doc" / "trc"
+TRC_DIR = WEB_DIR / "trc"
 OUT_DIR = WEB_DIR / "test" / "golden"
 
 # Small traces: keeps the fixtures reviewable while still covering a few
@@ -27,7 +26,7 @@ TRACES = {
     "thinkattempt2": "thinkattempt2.trc",
     "charging": "210906 22.00 charging.trc",
     # Driving: speed, torque and current vary, exercising signed/scaled signals.
-    "drivecycle": "../../drivecycle1.trc",
+    "drivecycle": "drivecycle1.trc",
 }
 # Cap per-trace fixture size; a drive cycle has tens of thousands of unique frames.
 MAX_FRAMES = 1500

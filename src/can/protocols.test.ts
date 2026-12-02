@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  baudProbeOrder,
   BinaryCodec,
+  countBinaryFrames,
   detectProtocol,
   parseSlcanLine,
   SlcanCodec,
@@ -96,11 +98,26 @@ describe("SlcanCodec", () => {
 describe("detectProtocol", () => {
   it("detects binary streams", () => {
     const f = [0xaa, 0xc2, 0x02, 0x02, 0x11, 0x22, 0x55];
-    expect(detectProtocol(Uint8Array.from([...f, ...f]))).toBe("binary");
+    expect(detectProtocol(Uint8Array.from([...f, ...f, ...f]))).toBe("binary");
   });
 
   it("defaults to slcan for silence or ASCII", () => {
     expect(detectProtocol(bytes())).toBe("slcan");
     expect(detectProtocol(ascii("t2028000000000000000\r"))).toBe("slcan");
+  });
+});
+
+describe("countBinaryFrames", () => {
+  it("ignores stray 0xAA/0x55 bytes from a wrong serial rate", () => {
+    const noise = Uint8Array.from(Array.from({ length: 100 }, (_, i) => [0xaa, 0x12, 0x55][i % 3]));
+    expect(countBinaryFrames(noise)).toBe(0);
+    expect(detectProtocol(noise)).toBe("slcan");
+  });
+
+  it("counts frames and puts the requested rate first", () => {
+    const f = [0xaa, 0xc2, 0x02, 0x02, 0x11, 0x22, 0x55];
+    expect(countBinaryFrames(Uint8Array.from([...f, ...f, ...f]))).toBe(3);
+    expect(baudProbeOrder(2_000_000)).toEqual([2_000_000, 4_000_000, 1_000_000, 115_200]);
+    expect(baudProbeOrder(115_200)[0]).toBe(115_200);
   });
 });

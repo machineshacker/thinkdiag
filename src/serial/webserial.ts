@@ -11,8 +11,10 @@
  */
 
 import {
+  baudProbeOrder,
+  countBinaryFrames,
   createCodec,
-  detectProtocol,
+  MIN_BINARY_FRAMES,
   type FrameCodec,
   type ProtocolName,
 } from "../can/protocols";
@@ -63,32 +65,31 @@ export class SerialCanAdapter {
     if (this.port) throw new Error("Already connected");
     const filters = opts.ch340Only ? [{ usbVendorId: CH340_VID }] : [];
     const port = await navigator.serial.requestPort({ filters });
-    // A large buffer matters at 2 Mbaud: the default 255 bytes overruns
-    // whenever the main thread is busy rendering.
-    await port.open({ baudRate: opts.baudRate, bufferSize: 1 << 16 });
     this.port = port;
     this.closing = false;
     port.addEventListener("disconnect", () => void this.close(new Error("Adapter unplugged")));
 
-    if (!port.readable) throw new Error("Port is not readable");
-    this.reader = port.readable.getReader();
-
-    const { protocol, leftover } =
-      opts.protocol === "auto"
-        ? await this.sniff(this.reader)
-        : { protocol: opts.protocol, leftover: new Uint8Array() };
+    let baudRate = opts.baudRate;
+    let protocol: ProtocolName;
+    let leftover: Uint8Array = new Uint8Array();
+    if (opts.protocol === "auto") {
+      ({ protocol, leftover, baudRate } = await this.probe(port, opts.baudRate));
+    } else {
+      protocol = opts.protocol;
+      this.reader = await this.open(port, baudRate);
+    }
 
     this.codec = createCodec(protocol, opts.canBitrate ?? 500_000);
     for (const cmd of this.codec.init()) await this.write(cmd);
     // Binary adapters were already streaming; don't drop what we sniffed.
     if (protocol === "binary" && leftover.length) this.emit(this.codec.feed(leftover));
 
-    void this.readLoop(this.reader, this.codec);
+    void this.readLoop(this.reader!, this.codec);
 
     const info = port.getInfo();
     return {
       protocol,
-      baudRate: opts.baudRate,
+      baudRate,
       usbVendorId: info.usbVendorId,
       usbProductId: info.usbProductId,
     };
@@ -103,9 +104,58 @@ export class SerialCanAdapter {
     await this.close();
   }
 
-  private async sniff(
-    reader: ReadableStreamDefaultReader<Uint8Array>,
-  ): Promise<{ protocol: ProtocolName; leftover: Uint8Array }> {
+  /** Open the port at `baudRate` and take its reader. */
+  private async open(
+    port: SerialPort,
+    baudRate: number,
+  ): Promise<ReadableStreamDefaultReader<Uint8Array>> {
+    // A large buffer matters at 2 Mbaud: the default 255 bytes overruns
+    // whenever the main thread is busy rendering.
+    await port.open({ baudRate, bufferSize: 1 << 16 });
+    if (!port.readable) throw new Error("Port is not readable");
+    return port.readable.getReader();
+  }
+
+  /**
+   * Find the serial rate a binary analyzer streams at (see
+   * BINARY_BAUD_CANDIDATES). Bytes without valid frames mean a wrong rate, so
+   * the port is reopened at the next one; a silent port is SLCAN, which says
+   * nothing until opened. Leaves the port open with `this.reader` held.
+   */
+  private async probe(
+    port: SerialPort,
+    requested: number,
+  ): Promise<{ protocol: ProtocolName; leftover: Uint8Array; baudRate: number }> {
+    for (const baudRate of baudProbeOrder(requested)) {
+      this.reader = await this.open(port, baudRate);
+      const sample = await this.sniff(this.reader);
+      if (countBinaryFrames(sample) >= MIN_BINARY_FRAMES) {
+        return { protocol: "binary", leftover: sample, baudRate };
+      }
+      if (baudRate === requested && sample.length === 0) {
+        return { protocol: "slcan", leftover: sample, baudRate };
+      }
+      await this.reopenable(port);
+    }
+    this.reader = await this.open(port, requested);
+    return { protocol: "slcan", leftover: new Uint8Array(), baudRate: requested };
+  }
+
+  /** Drop the reader and close the port so it can be opened at another rate. */
+  private async reopenable(port: SerialPort): Promise<void> {
+    this.pendingRead = null;
+    try {
+      await this.reader?.cancel();
+      this.reader?.releaseLock();
+    } catch {
+      /* already released */
+    }
+    this.reader = null;
+    await port.close();
+  }
+
+  /** Read what arrives within DETECT_MS (up to DETECT_BYTES). */
+  private async sniff(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<Uint8Array> {
     const chunks: Uint8Array[] = [];
     let total = 0;
     const deadline = performance.now() + DETECT_MS;
@@ -127,8 +177,7 @@ export class SerialCanAdapter {
       chunks.push(result.value);
       total += result.value.length;
     }
-    const sample = concat(chunks);
-    return { protocol: detectProtocol(sample), leftover: sample };
+    return concat(chunks);
   }
 
   /** A read started during sniffing that the read loop must await first. */

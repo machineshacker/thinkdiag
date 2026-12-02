@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const html = readFileSync(join(__dirname, "../index.html"), "utf8");
-const trace = readFileSync(join(__dirname, "../../doc/trc/start_failure.trc"), "utf8");
+const trace = readFileSync(join(__dirname, "../trc/start_failure.trc"), "utf8");
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
