@@ -199,7 +199,16 @@ body {
   text-transform: uppercase;
   color: var(--lc-orange);
   white-space: nowrap;
-  margin-top: -3px;
+  /* Centre the lettering on the bar: a bar-high line box, with the glyphs
+     trimmed to cap height so the caps (not the em box) sit mid-bar. */
+  height: var(--bar);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.title > * {
+  text-box: trim-both cap alphabetic;
 }
 
 .title-sub {
@@ -207,7 +216,6 @@ body {
   font-weight: 400;
   color: var(--lc-peach);
   letter-spacing: 0.08em;
-  margin-left: 0.4rem;
 }
 
 .status,
@@ -1548,6 +1556,43 @@ tr.unknown td {
 
 .fs-banner-text {
   color: var(--lc-peach);
+}
+
+/* High-voltage safety notice above the resets. A hazard, not car state, so
+   frame orange with a hazard-stripe edge rather than a status colour. */
+.fs-danger {
+  margin: 0 0 1.1rem;
+  padding: 0.8rem 1.2rem 0.9rem calc(22px + 1.2rem);
+  border: 3px solid var(--lc-orange);
+  border-radius: 6px;
+  background:
+    repeating-linear-gradient(-45deg, var(--lc-orange) 0 8px, #000 8px 16px) left / 22px 100% no-repeat,
+    var(--panel);
+  color: var(--text);
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
+
+.fs-danger-head {
+  margin: 0 0 0.4rem;
+  font-size: 1.5rem;
+  line-height: 1.1;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--lc-orange);
+}
+
+.fs-danger p {
+  margin: 0 0 0.4rem;
+}
+
+.fs-danger ul {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.fs-danger li + li {
+  margin-top: 0.25rem;
 }
 
 .fs-grid {

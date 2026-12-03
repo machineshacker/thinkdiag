@@ -56,6 +56,25 @@ export class FaultPanel {
       <div class="fs-banner" data-mode="nodata">
         <span class="fs-banner-tag"></span><span class="fs-banner-text"></span>
       </div>
+      <aside class="fs-danger" role="note" aria-labelledby="fs-danger-h">
+        <h2 class="fs-danger-head" id="fs-danger-h">⚠ Danger · High voltage · Read before resetting</h2>
+        <p>
+          The Think City traction pack runs at several hundred volts DC. That can kill, and a
+          contact does not need to be long to do it. These resets tell the BMS it may close the
+          main contactors and put that voltage back on the HV cables, the PCU, charger and heater.
+        </p>
+        <ul>
+          <li>A latched fault is often the car protecting itself. Find and fix the cause first.
+            Resetting over a real fault (isolation, HV fuse, damaged cable, cell fault) can
+            cause fire, pack damage or electric shock.</li>
+          <li>Nobody may be touching or working on any HV part, connector or the pack when you
+            press reset. Keep HV covers on and orange cables connected and undamaged.</li>
+          <li>Work on HV systems only if you are trained for it, with the right PPE and insulated
+            tools, and follow lock-out procedures.</li>
+          <li>This tool is unofficial and comes with no warranty. Think Global went bankrupt in
+            2011, so there is no manufacturer support. You use it at your own risk.</li>
+        </ul>
+      </aside>
       <div class="fs-grid">
         <section class="fs-card" aria-labelledby="fs-bms-h">
           <h2 class="lc-head h-data" id="fs-bms-h">BMS · EDL_Data00 <span class="hex">0x610</span></h2>
