@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const html = readFileSync(join(__dirname, "../index.html"), "utf8");
-const trace = readFileSync(join(__dirname, "../trc/start_failure.trc"), "utf8");
+const TRACE = "think-diag-20261202-140652-CDCM-reset-noHV.trc";
+const trace = readFileSync(join(__dirname, "../trc", TRACE), "utf8");
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -39,14 +40,14 @@ describe("web UI", () => {
 
   it("loads a trace from the file input", async () => {
     const input = $<HTMLInputElement>("trace-file");
-    const file = new File([trace], "start_failure.trc");
+    const file = new File([trace], TRACE);
     Object.defineProperty(input, "files", { value: [file], configurable: true });
     input.dispatchEvent(new Event("change"));
     await settle();
 
     expect($("playback").hidden).toBe(false);
     expect($("status").dataset.state).toBe("trace");
-    expect($("status").textContent).toContain("start_failure.trc");
+    expect($("status").textContent).toContain(TRACE);
     // At t=0 only the first timestamp's frames have been applied.
     expect($("signal-rows").querySelectorAll("tr.msg").length).toBeGreaterThan(0);
     expect($("no-data").hidden).toBe(true);
@@ -65,7 +66,7 @@ describe("web UI", () => {
   });
 
   it("shows recorded history faults in their own sidebar section", () => {
-    // The seek test above left playback at the end of start_failure.trc.
+    // The seek test above left playback at the end of the trace.
     const items = [...$("history").querySelectorAll("li:not(.empty):not(.group)")];
     expect(items.length).toBeGreaterThan(0);
     expect($("history-count").textContent).toBe(String(items.length));
@@ -86,7 +87,7 @@ describe("web UI", () => {
   });
 
   it("blinks the fault status rail button for the PTC-latched car", () => {
-    // start_failure.trc ends with contactor code 43 and the CDCM latch set.
+    // The trace ends with contactor code 43 and the CDCM latch set.
     const tab = $("tab-faults");
     expect(tab.classList.contains("fault-mode")).toBe(true);
     expect($("fault-mode-label").textContent).toBe("Fault mode");

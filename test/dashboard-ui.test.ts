@@ -13,7 +13,7 @@ import { PERFORMANCE_GAUGES } from "../src/dashboard/config";
 import dbcJson from "../src/generated/thinkcan.json";
 
 const html = readFileSync(join(__dirname, "../index.html"), "utf8");
-const TRACE = "210906 22.00 charging.trc";
+const TRACE = "think-diag-L1-Charging.trc";
 const trace = readFileSync(join(__dirname, "../trc", TRACE), "utf8");
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>

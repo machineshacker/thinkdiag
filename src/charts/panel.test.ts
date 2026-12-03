@@ -114,7 +114,7 @@ describe("HistoryRecorder", () => {
 
   it("loads every chart sample from a trace on the trace clock", () => {
     const frames = parseTrc(
-      readFileSync(join(__dirname, "../../trc/drivecycle1.trc"), "utf8"),
+      readFileSync(join(__dirname, "../../trc/think-diag-20260820-220347.trc"), "utf8"),
     );
     const r = new HistoryRecorder(CHART_FRAME_IDS);
     r.loadTrace(frames, dbc);
@@ -122,8 +122,9 @@ describe("HistoryRecorder", () => {
     const n301 = frames.filter((f) => f.id === 0x301).length;
     expect(v.length).toBe(n301);
     expect(v.times[0]).toBeCloseTo(frames.find((f) => f.id === 0x301)!.timeMs / 1000);
-    // Matches cantools on the same trace: ambient 25.5–26.0 °C.
-    const amb = r.get("611:SLI_AmbientTemperature")!.values;
-    expect([Math.min(...amb), Math.max(...amb)]).toEqual([25.5, 26]);
+    // Matches cantools on the same trace: pack current -7.3 to -7.0 A.
+    const cur = r.get("769:sys_current")!.values;
+    expect(Math.min(...cur)).toBeCloseTo(-7.3);
+    expect(Math.max(...cur)).toBeCloseTo(-7.0);
   });
 });

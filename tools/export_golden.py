@@ -19,14 +19,14 @@ WEB_DIR = Path(__file__).resolve().parent.parent
 TRC_DIR = WEB_DIR / "trc"
 OUT_DIR = WEB_DIR / "test" / "golden"
 
-# Small traces: keeps the fixtures reviewable while still covering a few
-# thousand frames and every message the car emits at start-up and charge.
+# Recordings made with think-diag itself. Together they cover start-up, a
+# PTC-latched car, a CDCM reset that cleared it, idle and L1 charging
+# (signed, scaled pack current), every message the car emits in those states.
 TRACES = {
-    "start_failure": "start_failure.trc",
-    "thinkattempt2": "thinkattempt2.trc",
-    "charging": "210906 22.00 charging.trc",
-    # Driving: speed, torque and current vary, exercising signed/scaled signals.
-    "drivecycle": "drivecycle1.trc",
+    "cdcm_reset_nohv": "think-diag-20261202-140652-CDCM-reset-noHV.trc",
+    "cdcm_reset_success": "think-diag-CDCM-reset-success.trc",
+    "charging": "think-diag-L1-Charging.trc",
+    "idle": "think-diag-20260615-092928.trc",
 }
 # Cap per-trace fixture size; a drive cycle has tens of thousands of unique frames.
 MAX_FRAMES = 1500

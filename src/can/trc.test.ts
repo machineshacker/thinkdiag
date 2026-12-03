@@ -33,7 +33,7 @@ describe("parseTrcLine", () => {
 
 describe("parseTrc", () => {
   it("parses a real trace with CRLF or LF endings", () => {
-    const text = readFileSync(join(TRC_DIR, "start_failure.trc"), "utf8");
+    const text = readFileSync(join(TRC_DIR, "think-diag-20261202-140652-CDCM-reset-noHV.trc"), "utf8");
     const frames = parseTrc(text);
     expect(frames.length).toBeGreaterThan(300);
     expect(parseTrc(text.replace(/\r?\n/g, "\r\n"))).toEqual(frames);

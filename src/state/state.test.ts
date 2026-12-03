@@ -9,7 +9,7 @@ import { SignalStore } from "./store";
 
 const dbc = new Dbc(dbcJson as DbcJson);
 const frames = parseTrc(
-  readFileSync(join(__dirname, "../../trc/start_failure.trc"), "utf8"),
+  readFileSync(join(__dirname, "../../trc/think-diag-20261202-140652-CDCM-reset-noHV.trc"), "utf8"),
 );
 
 describe("SignalStore", () => {
@@ -58,7 +58,7 @@ describe("SignalStore", () => {
 describe("fault history", () => {
   it("lists history faults separately from live faults", () => {
     const s = new SignalStore(dbc);
-    for (const f of frames) s.ingest(f, f.timeMs); // start_failure has history bits set
+    for (const f of frames) s.ingest(f, f.timeMs); // the PTC-latched car has history bits set
     const history = s.historyFaults();
     expect(history.length).toBeGreaterThan(0);
     expect(history.every((a) => [0x443, 0x444, 0x723].includes(a.id))).toBe(true);
